@@ -8,6 +8,8 @@ from urllib.parse import quote
 
 import httpx
 
+from backend.services.secrets_mask import sanitize_error
+
 logger = logging.getLogger("noticiasgg.supabase")
 
 
@@ -385,6 +387,35 @@ def _iso_valido(valor) -> bool:
         return True
     except (TypeError, ValueError):
         return False
+
+
+_CORRETOR_SOMBRA_FIELDS = (
+    "secao", "antes", "saida_haiku", "depois", "stop_reason", "erro", "haiku_seg", "dados",
+)
+
+
+def log_corretor_sombra(entry: dict) -> bool:
+    """Uma seção do modo sombra do corretor (migration 012). Roda depois que o
+    relatório JÁ FOI ENVIADO: nunca estoura para o chamador, mas avisa no log —
+    migration não aplicada não pode ficar muda (mesma lição do `log_sent_news`)."""
+    payload = {k: entry[k] for k in _CORRETOR_SOMBRA_FIELDS if entry.get(k) is not None}
+    # Os dados vêm de terceiros: um NaN ou um \u0000 neles derruba o insert inteiro.
+    # Sem os dados, o antes/depois — que é o que a medição precisa — ainda entra.
+    sem_dados = {k: v for k, v in payload.items() if k != "dados"}
+    for tentativa in (payload, sem_dados) if "dados" in payload else (payload,):
+        try:
+            with _client() as c:
+                r = c.post("/corretor_sombra", json=tentativa)
+                r.raise_for_status()
+                return True
+        except httpx.TransportError as e:
+            # Rede: sem os dados esbarraria na mesma rede e dobraria o tempo que
+            # `report_engine._RESERVA_SOMBRA` reserva para a gravação.
+            logger.warning("corretor_sombra write failed: %s", sanitize_error(e))
+            return False
+        except Exception as e:
+            logger.warning("corretor_sombra write failed: %s", sanitize_error(e))
+    return False
 
 
 def log_sent_news(entry: dict) -> int | None:

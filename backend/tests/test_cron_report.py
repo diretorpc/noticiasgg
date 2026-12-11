@@ -92,3 +92,81 @@ def test_cron_report_sem_segredo_401():
     with patch.dict(os.environ, {"CRON_SECRET": _SECRET}):
         r = client.get("/api/cron/report")
     assert r.status_code == 401
+
+
+
+def _cron_com_sombra(rodar, envio_falha_para=None):
+    rows = [{"phone": "A", "section": "noticias"}, {"phone": "B", "section": "noticias"}]
+    p1, p2 = _due(rows, ["A", "B"])
+    ordem = []
+
+    def gen(sections, user, sombra=None, **k):
+        sombra.append(("noticias", f"texto {user['phone']}", {}))
+        return [f"msg {user['phone']}"]
+
+    def envia(p, m):
+        if p == envio_falha_para:
+            raise RuntimeError("Evolution fora")
+        ordem.append(("envio", p))
+
+    with p1, p2, \
+         patch("backend.api.cron_report.supabase.get_authorized_by_phone",
+               side_effect=lambda p: {"phone": p, "name": ""}), \
+         patch("backend.api.cron_report.report_engine.generate_sections", side_effect=gen), \
+         patch("backend.api.cron_report.whatsapp.send_message", side_effect=envia), \
+         patch("backend.api.cron_report.report_engine.rodar_sombra",
+               side_effect=lambda pend, **k: rodar(ordem, pend, **k)), \
+         patch.dict(os.environ, {"CRON_SECRET": _SECRET}):
+        r = client.get("/api/cron/report", headers={"x-cron-secret": _SECRET})
+    return r, ordem
+
+
+@pytest.mark.unit
+def test_cron_report_roda_a_sombra_depois_de_todos_os_envios():
+    """A sombra nunca atrasa a entrega de ninguém: roda quando todos já receberam."""
+    def rodar(ordem, pend, **k):
+        ordem.append(("sombra", len(pend)))
+        return len(pend)
+
+    r, ordem = _cron_com_sombra(rodar)
+    assert ordem == [("envio", "A"), ("envio", "B"), ("sombra", 2)]
+    assert r.json()["sombra"] == 2
+
+
+@pytest.mark.unit
+def test_cron_report_passa_o_prazo_para_a_sombra():
+    """Sem o prazo, a sombra pode levar a função além dos 300 s da Vercel."""
+    import time
+    from backend.api import cron_report
+    visto = {}
+
+    def rodar(ordem, pend, ate=None, **k):
+        visto["resta"] = ate - time.monotonic()
+        return 0
+
+    _cron_com_sombra(rodar)
+    assert 0 < visto["resta"] <= cron_report._PRAZO_SOMBRA
+
+
+@pytest.mark.unit
+def test_cron_report_sombra_so_leva_o_que_foi_enviado():
+    """Texto cujo envio falhou não entra: a tabela diz que `antes` é o ENVIADO."""
+    visto = {}
+
+    def rodar(ordem, pend, **k):
+        visto["pend"] = pend
+        return len(pend)
+
+    r, _ = _cron_com_sombra(rodar, envio_falha_para="A")
+    assert [t for _, t, _ in visto["pend"]] == ["texto B"]
+    assert r.json()["failed"] == 1
+
+
+@pytest.mark.unit
+def test_cron_report_falha_na_sombra_nao_derruba_o_cron():
+    def rodar(ordem, pend, **k):
+        raise RuntimeError("supabase fora")
+
+    r, _ = _cron_com_sombra(rodar)
+    assert r.status_code == 200
+    assert r.json()["sent"] == 2 and r.json()["sombra"] == 0

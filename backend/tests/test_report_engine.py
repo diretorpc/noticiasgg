@@ -318,3 +318,170 @@ def test_preview_section_falls_back_to_stored_prompt(monkeypatch):
 def test_preview_section_unknown_section_raises():
     with pytest.raises(KeyError):
         re.preview_section("inexistente", "P", client=_FakeClient())
+
+
+# ---------- modo sombra do corretor (11/12/2026) ----------
+# O usuário recebe o texto do Sonnet INTOCADO; o corretor roda depois de todos os
+# envios do cron e o antes/depois vai para a tabela `corretor_sombra`.
+
+def _sombra_com(monkeypatch, telefones):
+    real = re.config.get
+    monkeypatch.setattr(re.config, "get",
+                        lambda k, d: telefones if k == re.SOMBRA_CHAVE else real(k, d))
+
+
+def _gera(monkeypatch, telefones, phone="5511", corretor=False):
+    monkeypatch.setattr(re, "_corretor_ligado", lambda: corretor)
+    _sombra_com(monkeypatch, telefones)
+    monkeypatch.setattr(re, "_collect", lambda s: {"data": {"noticias": [{"titulo": s}]}})
+    client = _FakeClient("  TEXTO DO SONNET  ")
+    sombra = []
+    out = re.generate_sections({"bolsas": True, "noticias": True},
+                               {"phone": phone, "name": ""}, client=client, sombra=sombra)
+    return out, sombra, client
+
+
+@pytest.mark.unit
+def test_sombra_junta_so_secao_de_texto_e_nao_muda_o_que_vai_ao_usuario(monkeypatch):
+    out, sombra, client = _gera(monkeypatch, ["5511"])
+    assert out[-1] == "TEXTO DO SONNET"
+    assert client.de_quem == ["gerador", "gerador"]  # nenhum Haiku durante o envio
+    assert sombra == [("noticias", "TEXTO DO SONNET", {"noticias": [{"titulo": "noticias"}]})]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("valor,entra", [
+    (None, False), ("5511", False), ({"5511": True}, False), (["5599"], False),
+    ([], False), (["5511"], True),
+])
+def test_sombra_so_para_telefone_da_lista(monkeypatch, valor, entra):
+    _, sombra, _ = _gera(monkeypatch, valor)
+    assert bool(sombra) is entra
+
+
+@pytest.mark.unit
+def test_sombra_nao_roda_com_o_corretor_ligado(monkeypatch):
+    """Ligado, o texto enviado já passou pelo corretor: a sombra mediria o corrigido."""
+    _, sombra, client = _gera(monkeypatch, ["5511"], corretor=True)
+    assert sombra == []
+    assert "validador" in client.de_quem
+
+
+@pytest.mark.unit
+def test_sombra_sem_lista_do_cron_nao_junta_nada(monkeypatch):
+    """`/api/admin` chama `generate_sections` sem `sombra`: nada muda nesse caminho."""
+    monkeypatch.setattr(re, "_corretor_ligado", lambda: False)
+    _sombra_com(monkeypatch, ["5511"])
+    monkeypatch.setattr(re, "_collect", lambda s: {"data": {}})
+    out = re.generate_sections({"noticias": True}, {"phone": "5511", "name": ""},
+                               client=_FakeClient("TEXTO"))
+    assert out[-1].endswith("TEXTO")
+
+
+def _grava(monkeypatch, resposta=True):
+    gravadas = []
+    monkeypatch.setattr(re.supabase, "log_corretor_sombra",
+                        lambda row: gravadas.append(row) or resposta)
+    return gravadas
+
+
+_ANTES = "📰 NOTÍCIAS\n1. *Copom mantém Selic* pela terceira reunião seguida (Valor)"
+_DADOS = {"noticias": [{"titulo": "Copom mantém Selic", "fonte": "Valor",
+                        "publicado_em": _dt.datetime(2026, 12, 11, 9, 0)}]}
+
+
+@pytest.mark.unit
+def test_rodar_sombra_grava_antes_saida_e_depois(monkeypatch):
+    gravadas = _grava(monkeypatch)
+    client = _FakeClient("📰 NOTÍCIAS\n1. *Copom mantém Selic* (Valor)")
+    assert re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=client) == 1
+    row = gravadas[0]
+    assert row["secao"] == "noticias" and row["antes"] == _ANTES
+    assert row["saida_haiku"] == "📰 NOTÍCIAS\n1. *Copom mantém Selic* (Valor)"
+    assert row["depois"] == row["saida_haiku"]
+    assert row["erro"] is None
+    assert client.de_quem == ["validador"]
+    assert client.options == {"timeout": re._VALIDATOR_TIMEOUT, "max_retries": 0}
+    # vai como JSON ao PostgREST: data vira texto, não derruba o insert
+    json.dumps(row)
+    assert row["dados"]["noticias"][0]["publicado_em"] == "2026-12-11 09:00:00"
+
+
+@pytest.mark.unit
+def test_rodar_sombra_separa_piso_rejeitado_de_nada_a_corrigir(monkeypatch):
+    """`depois == antes` sozinho não diz se o Haiku concordou ou se o piso de
+    tamanho jogou fora a resposta dele; `saida_haiku` diz."""
+    gravadas = _grava(monkeypatch)
+    re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=_FakeClient("ok"))
+    assert gravadas[0]["saida_haiku"] == "ok"
+    assert gravadas[0]["depois"] == _ANTES
+
+
+@pytest.mark.unit
+def test_rodar_sombra_falha_do_haiku_fica_gravada(monkeypatch):
+    gravadas = _grava(monkeypatch)
+
+    class _Fora(_FakeClient):
+        def create(self, **kwargs):
+            raise RuntimeError("Haiku fora do ar: https://x/?api_key=sk-segredo")
+
+        def with_options(self, **kwargs):
+            return self
+
+    assert re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=_Fora()) == 1
+    row = gravadas[0]
+    assert "Haiku fora do ar" in row["erro"]
+    assert "sk-segredo" not in row["erro"]  # erro de fornecedor já vazou chave aqui
+    assert row["saida_haiku"] is None and row["depois"] == _ANTES
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("folga", ["haiku", "haiku_e_gravacao"])
+def test_rodar_sombra_para_quando_nao_cabe_no_prazo_do_cron(monkeypatch, folga):
+    """A reserva cobre o Haiku E a gravação: só o Haiku (30 s) deixava a gravação
+    com retry (até 31 s) passar dos 300 s da Vercel (achado médio do Apolo, 11/12)."""
+    import time
+    gravadas = _grava(monkeypatch)
+    client = _FakeClient("x")
+    resta = re._VALIDATOR_TIMEOUT + 1 if folga == "haiku" else re._RESERVA_SOMBRA - 1
+    assert re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=client,
+                           ate=time.monotonic() + resta) == 0
+    assert client.calls == [] and gravadas == []
+
+
+@pytest.mark.unit
+def test_reserva_da_sombra_cobre_o_pior_caso_da_gravacao():
+    # supabase._client: timeout 15 s, e o _RetryTransport repete uma vez após 0,5 s.
+    assert re._RESERVA_SOMBRA >= re._VALIDATOR_TIMEOUT + 15 + 0.5 + 15
+
+
+@pytest.mark.unit
+def test_rodar_sombra_grava_por_que_o_haiku_parou(monkeypatch):
+    """Cortado por limite grava `stop_reason`: sem ele, a saída pela metade parecia
+    "piso rejeitou" na análise."""
+    gravadas = _grava(monkeypatch)
+
+    class _Cortado(_FakeClient):
+        def create(self, **kwargs):
+            r = _Resp("📰 NOTÍCIAS\n1. *Copom mantém Selic* pela terc")
+            r.stop_reason = "max_tokens"
+            return r
+
+        def with_options(self, **kwargs):
+            return self
+
+    re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=_Cortado())
+    assert gravadas[0]["stop_reason"] == "max_tokens"
+    assert gravadas[0]["depois"] == _ANTES
+
+
+@pytest.mark.unit
+def test_rodar_sombra_vazia_nao_cria_cliente(monkeypatch):
+    monkeypatch.setattr(re, "_cliente", lambda: pytest.fail("criou cliente sem nada a medir"))
+    assert re.rodar_sombra([]) == 0
+
+
+@pytest.mark.unit
+def test_rodar_sombra_conta_so_o_que_gravou(monkeypatch):
+    _grava(monkeypatch, resposta=False)
+    assert re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=_FakeClient("x" * 40)) == 0

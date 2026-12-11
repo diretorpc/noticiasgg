@@ -244,3 +244,53 @@ def test_upsert_config_sem_updated_by_nao_manda_o_campo():
          patch.object(httpx.HTTPTransport, "handle_request", fake_handle):
         supabase.upsert_config("soja_fretes", {"pontal": 9.0})
     assert "updated_by" not in captured["body"]
+
+
+def test_log_corretor_sombra_manda_so_os_campos_da_tabela():
+    """Chave fora do contrato faz o PostgREST devolver 400 e a linha se perde inteira."""
+    captured, fake_handle = _capture_transport([{"id": 1}])
+    with patch.dict(os.environ, _ENV), \
+         patch.object(httpx.HTTPTransport, "handle_request", fake_handle):
+        ok = supabase.log_corretor_sombra({"secao": "noticias", "antes": "a", "depois": "a",
+                                           "intruso": "x"})
+    assert ok is True
+    assert captured["url"].endswith("/corretor_sombra")
+    assert '"intruso"' not in captured["body"] and '"secao"' in captured["body"]
+
+
+def test_log_corretor_sombra_engole_falha():
+    """Roda depois que o relatório já foi enviado: falhar aqui não pode quebrar o cron."""
+    def falha(self, request):
+        return httpx.Response(404, json={"message": "relation corretor_sombra does not exist"})
+
+    with patch.dict(os.environ, _ENV), patch.object(httpx.HTTPTransport, "handle_request", falha):
+        assert supabase.log_corretor_sombra({"secao": "noticias", "antes": "a",
+                                             "depois": "a"}) is False
+
+
+def test_log_corretor_sombra_sem_dados_quando_eles_nao_viram_json():
+    """NaN (ou outro valor que o JSON estrito recusa) nos dados não pode levar junto o
+    antes/depois, que é o que a medição precisa."""
+    captured, fake_handle = _capture_transport([{"id": 1}])
+    with patch.dict(os.environ, _ENV), \
+         patch.object(httpx.HTTPTransport, "handle_request", fake_handle):
+        ok = supabase.log_corretor_sombra({"secao": "analise", "antes": "a", "depois": "b",
+                                           "dados": {"x": float("nan")}})
+    assert ok is True
+    assert '"dados"' not in captured["body"] and '"antes"' in captured["body"]
+
+
+def test_log_corretor_sombra_nao_repete_quando_a_rede_cai():
+    """Timeout de rede: repetir sem os dados dobraria o tempo que o prazo do cron
+    reserva para a gravação."""
+    chamadas = {"n": 0}
+
+    def cai(self, request):
+        chamadas["n"] += 1
+        raise httpx.ReadTimeout("timed out")
+
+    with patch.dict(os.environ, _ENV), patch.object(httpx.HTTPTransport, "handle_request", cai), \
+         patch("backend.services.supabase.time.sleep"):
+        assert supabase.log_corretor_sombra({"secao": "a", "antes": "a", "depois": "a",
+                                             "dados": {"x": 1}}) is False
+    assert chamadas["n"] == 2  # a tentativa do transporte, e nenhuma a mais
