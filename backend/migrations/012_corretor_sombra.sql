@@ -7,7 +7,8 @@
 -- decidir ligá-lo para todos (`report.corretor_ligado`).
 --
 -- Colunas:
---   antes: o que foi ENVIADO (seção cujo envio falhou não entra).
+--   antes: o que foi ENVIADO. Se o envio de um usuário falha no meio, NENHUMA
+--     seção dele entra naquela hora (perde amostra, não grava dado errado).
 --   depois: o que iria ao WhatsApp se o corretor estivesse ligado.
 --   saida_haiku: a resposta crua do Haiku. `depois` igual a `antes` sozinho não diz
 --     o que aconteceu; leia cada linha nesta ordem:
@@ -15,8 +16,9 @@
 --       2. stop_reason max_tokens ou refusal        → o Haiku parou no meio;
 --       3. stop_reason NULL e erro NULL             → o Haiku nem foi chamado
 --                                                     (corpus vazio);
---       4. saida_haiku diferente de depois          → o piso de tamanho rejeitou;
---       5. senão: depois = antes → concordou; depois ≠ antes → corrigiu.
+--       4. saida_haiku NULL                         → respondeu sem texto;
+--       5. saida_haiku IS DISTINCT FROM depois      → o piso de tamanho rejeitou;
+--       6. senão: depois = antes → concordou; depois ≠ antes → corrigiu.
 --   dados: o que o corretor viu (o `data` da seção); NULL quando não viraram JSON.
 --     O corpus sai dele com
 --     `integrity.build_fact_corpus(dados, teto_corpus=integrity._TETO_CORPUS_RELATORIO)`.

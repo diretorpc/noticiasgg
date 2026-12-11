@@ -294,3 +294,36 @@ def test_log_corretor_sombra_nao_repete_quando_a_rede_cai():
         assert supabase.log_corretor_sombra({"secao": "a", "antes": "a", "depois": "a",
                                              "dados": {"x": 1}}) is False
     assert chamadas["n"] == 2  # a tentativa do transporte, e nenhuma a mais
+
+
+def test_log_corretor_sombra_nao_repete_em_erro_do_servidor():
+    """503 não é culpa dos dados: repetir sem eles gravaria `dados` NULL à toa e
+    estouraria o tempo que o prazo do cron reserva."""
+    chamadas = {"n": 0}
+
+    def fora(self, request):
+        chamadas["n"] += 1
+        return httpx.Response(503, json={"message": "indisponível"})
+
+    with patch.dict(os.environ, _ENV), patch.object(httpx.HTTPTransport, "handle_request", fora):
+        assert supabase.log_corretor_sombra({"secao": "a", "antes": "a", "depois": "a",
+                                             "dados": {"x": 1}}) is False
+    assert chamadas["n"] == 1
+
+
+def test_log_corretor_sombra_repete_sem_dados_quando_o_postgres_recusa():
+    """400 do PostgREST (um \\u0000 num resumo de RSS, por ex.) é culpa do conteúdo."""
+    corpos = []
+
+    def recusa_dados(self, request):
+        corpo = request.content.decode()
+        corpos.append(corpo)
+        if '"dados"' in corpo:
+            return httpx.Response(400, json={"message": "unsupported Unicode escape"})
+        return httpx.Response(201, json=[{"id": 1}])
+
+    with patch.dict(os.environ, _ENV), \
+         patch.object(httpx.HTTPTransport, "handle_request", recusa_dados):
+        assert supabase.log_corretor_sombra({"secao": "a", "antes": "a", "depois": "a",
+                                             "dados": {"x": "\\u0000"}}) is True
+    assert len(corpos) == 2 and '"dados"' not in corpos[1]

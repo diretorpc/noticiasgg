@@ -134,18 +134,36 @@ def test_cron_report_roda_a_sombra_depois_de_todos_os_envios():
 
 
 @pytest.mark.unit
-def test_cron_report_passa_o_prazo_para_a_sombra():
-    """Sem o prazo, a sombra pode levar a função além dos 300 s da Vercel."""
-    import time
+def test_cron_report_conta_o_prazo_da_sombra_desde_o_inicio():
+    """O prazo da sombra conta do INÍCIO da função, não do fim dos envios: contado
+    do fim, um cron longo levaria a sombra além dos 300 s da Vercel."""
     from backend.api import cron_report
+    relogio = {"t": 1000.0}
+
+    def agora():
+        relogio["t"] += 50.0  # cada leitura do relógio = 50 s de envio passados
+        return relogio["t"]
+
     visto = {}
 
     def rodar(ordem, pend, ate=None, **k):
-        visto["resta"] = ate - time.monotonic()
+        visto["ate"] = ate
         return 0
 
-    _cron_com_sombra(rodar)
-    assert 0 < visto["resta"] <= cron_report._PRAZO_SOMBRA
+    with patch("backend.api.cron_report.monotonic", side_effect=agora):
+        _cron_com_sombra(rodar)
+    assert visto["ate"] == 1050.0 + cron_report._PRAZO_SOMBRA
+
+
+@pytest.mark.unit
+def test_prazo_da_sombra_cabe_no_teto_da_funcao():
+    import json
+    from pathlib import Path
+    from backend.api import cron_report
+    vercel = json.loads((Path(__file__).resolve().parents[2] / "vercel.json")
+                        .read_text(encoding="utf-8"))
+    teto = vercel["builds"][0]["config"]["maxDuration"]
+    assert cron_report._PRAZO_SOMBRA <= teto - 30  # folga da partida a frio
 
 
 @pytest.mark.unit

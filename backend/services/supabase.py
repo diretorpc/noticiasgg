@@ -399,8 +399,11 @@ def log_corretor_sombra(entry: dict) -> bool:
     relatório JÁ FOI ENVIADO: nunca estoura para o chamador, mas avisa no log —
     migration não aplicada não pode ficar muda (mesma lição do `log_sent_news`)."""
     payload = {k: entry[k] for k in _CORRETOR_SOMBRA_FIELDS if entry.get(k) is not None}
-    # Os dados vêm de terceiros: um NaN ou um \u0000 neles derruba o insert inteiro.
-    # Sem os dados, o antes/depois — que é o que a medição precisa — ainda entra.
+    # Os dados vêm de terceiros: um NaN (o httpx recusa antes de enviar) ou um \u0000
+    # (o Postgres devolve 400) neles derruba o insert inteiro. Só nesses dois casos
+    # repete sem os dados, para o antes/depois — o que a medição precisa — entrar.
+    # Rede ou servidor fora: repetir esbarraria no mesmo problema e dobraria o tempo
+    # que `report_engine._RESERVA_SOMBRA` reserva para a gravação.
     sem_dados = {k: v for k, v in payload.items() if k != "dados"}
     for tentativa in (payload, sem_dados) if "dados" in payload else (payload,):
         try:
@@ -408,13 +411,12 @@ def log_corretor_sombra(entry: dict) -> bool:
                 r = c.post("/corretor_sombra", json=tentativa)
                 r.raise_for_status()
                 return True
-        except httpx.TransportError as e:
-            # Rede: sem os dados esbarraria na mesma rede e dobraria o tempo que
-            # `report_engine._RESERVA_SOMBRA` reserva para a gravação.
-            logger.warning("corretor_sombra write failed: %s", sanitize_error(e))
-            return False
         except Exception as e:
             logger.warning("corretor_sombra write failed: %s", sanitize_error(e))
+            culpa_dos_dados = isinstance(e, ValueError) or (
+                isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 400)
+            if not culpa_dos_dados:
+                return False
     return False
 
 

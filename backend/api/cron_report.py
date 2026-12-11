@@ -1,5 +1,5 @@
 import logging
-import time
+from time import monotonic
 from datetime import datetime, timezone, timedelta
 
 from fastapi import APIRouter, Request
@@ -19,7 +19,7 @@ _PRAZO_SOMBRA = 270.0
 @router.get("/api/cron/report")
 async def cron_report(request: Request):
     check_cron_secret(request)
-    inicio = time.monotonic()
+    inicio = monotonic()
 
     now = datetime.now(_BRT)
     weekday, hour = now.weekday(), now.hour

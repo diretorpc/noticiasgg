@@ -436,23 +436,27 @@ def test_rodar_sombra_falha_do_haiku_fica_gravada(monkeypatch):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("folga", ["haiku", "haiku_e_gravacao"])
-def test_rodar_sombra_para_quando_nao_cabe_no_prazo_do_cron(monkeypatch, folga):
+@pytest.mark.parametrize("folga,roda", [("haiku", False), ("haiku_e_gravacao", False),
+                                        ("sobra", True)])
+def test_rodar_sombra_so_roda_o_que_cabe_no_prazo_do_cron(monkeypatch, folga, roda):
     """A reserva cobre o Haiku E a gravação: só o Haiku (30 s) deixava a gravação
-    com retry (até 31 s) passar dos 300 s da Vercel (achado médio do Apolo, 11/12)."""
+    com retry (até 31 s) passar dos 300 s da Vercel (achado médio do Apolo, 11/12).
+    E com folga ela RODA: uma checagem que sempre pula passaria calada."""
     import time
     gravadas = _grava(monkeypatch)
-    client = _FakeClient("x")
-    resta = re._VALIDATOR_TIMEOUT + 1 if folga == "haiku" else re._RESERVA_SOMBRA - 1
+    client = _FakeClient("📰 NOTÍCIAS\n1. *Copom mantém Selic* (Valor)")
+    resta = {"haiku": re._VALIDATOR_TIMEOUT + 1, "haiku_e_gravacao": re._RESERVA_SOMBRA - 1,
+             "sobra": re._RESERVA_SOMBRA + 5}[folga]
     assert re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=client,
-                           ate=time.monotonic() + resta) == 0
-    assert client.calls == [] and gravadas == []
+                           ate=time.monotonic() + resta) == int(roda)
+    assert len(gravadas) == int(roda)
 
 
 @pytest.mark.unit
 def test_reserva_da_sombra_cobre_o_pior_caso_da_gravacao():
-    # supabase._client: timeout 15 s, e o _RetryTransport repete uma vez após 0,5 s.
-    assert re._RESERVA_SOMBRA >= re._VALIDATOR_TIMEOUT + 15 + 0.5 + 15
+    # supabase._client: timeout 15 s, e o _RetryTransport repete uma vez após 0,5 s;
+    # `log_corretor_sombra` pode tentar duas vezes (com e sem os dados).
+    assert re._RESERVA_SOMBRA >= re._VALIDATOR_TIMEOUT + 2 * (15 + 0.5 + 15)
 
 
 @pytest.mark.unit
@@ -485,3 +489,21 @@ def test_rodar_sombra_vazia_nao_cria_cliente(monkeypatch):
 def test_rodar_sombra_conta_so_o_que_gravou(monkeypatch):
     _grava(monkeypatch, resposta=False)
     assert re.rodar_sombra([("noticias", _ANTES, _DADOS)], client=_FakeClient("x" * 40)) == 0
+
+
+@pytest.mark.unit
+def test_rodar_sombra_falha_numa_secao_nao_leva_as_outras(monkeypatch):
+    gravadas = _grava(monkeypatch)
+    real = re.integrity.validate_and_fix
+
+    def quebra_na_primeira(texto, *a, **k):
+        if texto == "primeira":
+            raise AttributeError("dado fora do formato")
+        return real(texto, *a, **k)
+
+    monkeypatch.setattr(re.integrity, "validate_and_fix", quebra_na_primeira)
+    pend = [("noticias", "primeira", _DADOS), ("noticias", _ANTES, _DADOS)]
+    assert re.rodar_sombra(pend, client=_FakeClient("x" * 40)) == 2
+    assert "dado fora do formato" in gravadas[0]["erro"]
+    assert gravadas[0]["depois"] == "primeira"
+    assert gravadas[1]["erro"] is None

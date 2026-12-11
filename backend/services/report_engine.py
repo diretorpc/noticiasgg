@@ -256,10 +256,12 @@ class _Espiao:
         return None
 
 
-# Pior caso de UMA seção na sombra: o Haiku no timeout inteiro, mais a gravação no
-# Supabase com timeout de 15 s, a pausa de 0,5 s e a nova tentativa do
-# `supabase._RetryTransport`. Só o Haiku deixava a gravação passar dos 300 s.
-_RESERVA_SOMBRA = _VALIDATOR_TIMEOUT + 15 + 0.5 + 15
+# Pior caso de UMA seção na sombra: o Haiku no timeout inteiro, mais DUAS gravações
+# no Supabase (`log_corretor_sombra` repete sem os dados quando eles são recusados),
+# cada uma com timeout de 15 s, a pausa de 0,5 s e a nova tentativa do
+# `supabase._RetryTransport`. Reservar só o Haiku deixava a gravação passar dos 300 s.
+_GRAVACAO_PIOR = 15 + 0.5 + 15
+_RESERVA_SOMBRA = _VALIDATOR_TIMEOUT + 2 * _GRAVACAO_PIOR
 
 
 def rodar_sombra(pendentes: list, client=None, ate: float | None = None) -> int:
@@ -280,7 +282,12 @@ def rodar_sombra(pendentes: list, client=None, ate: float | None = None) -> int:
             break
         espiao = _Espiao(validador)
         t0 = time.monotonic()
-        depois = integrity.validate_and_fix(texto, dados, espiao, modo="relatorio")
+        try:
+            depois = integrity.validate_and_fix(texto, dados, espiao, modo="relatorio")
+        except Exception as e:
+            # Uma seção com dado fora do formato não leva as seguintes junto.
+            depois = texto
+            espiao.erro = espiao.erro or sanitize_error(e)
         gravadas += supabase.log_corretor_sombra({
             "secao": secao, "antes": texto, "saida_haiku": espiao.texto(), "depois": depois,
             "stop_reason": getattr(espiao.resp, "stop_reason", None), "erro": espiao.erro,
