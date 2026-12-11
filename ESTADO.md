@@ -1411,8 +1411,12 @@ python -c "from backend.collectors import news; print(news.source_health())"
       --verdades "trecho1|trecho2"` — os trechos conferidos À MÃO nos itens do dia.
       ⚠️ O prompt novo do validador vale também, com chave ou sem, para o `/api/send-report`
       com 📊 (rota do n8n, parada desde 07/09).
-      ✅ **Decisão do Matheus (11/12): MODO SOMBRA antes de ligar** — PR #50 (branch
-      `claude/corretor-sombra`). Os telefones da chave `report.corretor_sombra`
+      ✅ **Decisão do Matheus (11/12): MODO SOMBRA antes de ligar** — **PR #50 EM PRODUÇÃO
+      11/12 ~20:30 BRT** (merge `7f3c14d`, deploy dos dois projetos `success`, health `ok`).
+      **Chave gravada 11/12 20:33** com OK do Matheus: os 2 telefones copiados de
+      `schedules.phones_with_engine_enabled()`. O cron casa telefone por igualdade exata
+      com essa mesma fonte, então a grafia bate por construção. 1ª linha esperada: sáb
+      12/12 07h (relatório do G.Mouro). Os telefones da chave `report.corretor_sombra`
       (`agent_config`, lista JSON, grafia de `report_schedules`) recebem o texto do Sonnet
       INTOCADO; depois de TODOS os envios do cron, o corretor roda nesses textos e grava
       antes / saída crua do Haiku / depois / dados na tabela `corretor_sombra` (migration
