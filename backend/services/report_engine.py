@@ -7,13 +7,34 @@ from backend.collectors import (
     market, crypto, indicators_us, indicators_br, news,
     commodities_br, politics_br,
 )
-from backend.services import report_prompts, integrity, models
+from backend.services import config, report_prompts, integrity, models
 from backend.services.secrets_mask import sanitize_error
 
 logger = logging.getLogger("noticiasgg")
 
 _ANTHROPIC_TIMEOUT = 90.0
+# O corretor roda DEPOIS do texto pronto, dentro do cron de 300 s que atende os
+# usuários em fila. Herdando o cliente do gerador (90 s x 2 tentativas = 180 s), um
+# Haiku travado numa seção atrasaria o envio de todo mundo que vem depois. Estourou,
+# sai o texto sem correção (`validate_and_fix` devolve o original). Mesma lição do
+# validador do chat (`reporter._VALIDATOR_TIMEOUT`, achado 7 do Apolo). O valor difere
+# do chat (15 s) de propósito: aqui o corpus é bem maior e o Haiku reescreve a seção
+# inteira — pior caso medido em 11/12/2026 com notícias reais: 7,9 s na análise.
+_VALIDATOR_TIMEOUT = 30.0
 TEXT_SECTIONS = ("noticias", "analise", "politica")
+
+# Chave em `agent_config` (Supabase) que liga o corretor nas seções de texto. Desligado
+# por padrão: medido em 11/12/2026 com notícias reais, o corretor ainda apagava fato
+# VERDADEIRO vindo de fonte em inglês em 7 de 18 chamadas ("guerra do Irã", "safra
+# 2026/27") — ver o PR deste conserto. Ligar muda o que vai ao WhatsApp de todos os
+# usuários; é decisão do Matheus, e desligar de volta é apagar a linha (sem deploy).
+CORRETOR_CHAVE = "report.corretor_ligado"
+
+
+def _corretor_ligado() -> bool:
+    # `is True`: só o booleano liga. Uma string "false" na tabela não pode ligar.
+    return config.get(CORRETOR_CHAVE, False) is True
+
 
 _MAX_TOKENS = {
     "commodities": 1024, "bolsas": 1024, "cambio_cripto": 1024,
@@ -123,8 +144,16 @@ def _render(section: str, ctx: dict, client, prompt: str | None = None) -> str:
         if hasattr(block, "text"):
             text = block.text
             break
-    if section in TEXT_SECTIONS:
-        text = integrity.validate_and_fix(text, ctx.get("data", {}), client)
+    if section in TEXT_SECTIONS and _corretor_ligado():
+        # O corretor é rede, não ponto de quebra: qualquer falha nele entrega o texto
+        # sem correção, em vez de derrubar a seção inteira no cron.
+        try:
+            validador = client.with_options(timeout=_VALIDATOR_TIMEOUT, max_retries=0)
+            text = integrity.validate_and_fix(text, ctx.get("data", {}), validador,
+                                              modo="relatorio")
+        except Exception as e:
+            logger.warning("report_engine: corretor falhou em %s: %s", section,
+                           sanitize_error(e))
     return text
 
 

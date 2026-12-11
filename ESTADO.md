@@ -1391,7 +1391,32 @@ python -c "from backend.collectors import news; print(news.source_health())"
       falsa (`_render("analise", …)` tem que chamar o Haiku). Muda o que vai ao WhatsApp
       de todos: precisa do OK do Matheus. Provar: `python -c "from backend.services import
       integrity, report_engine as r; print(repr(integrity.build_fact_corpus(r.adapt_politica([{'titulo':'x'}])['data'])))"`
-      (hoje imprime `''`).
+      (antes do conserto imprimia `''`).
+      **11/12, à tarde — encanamento CONSERTADO na branch `claude/determined-fermi-59550c`
+      (PR aberto, sem merge), mas o corretor segue DESLIGADO de propósito.** Feito: as três
+      coisas acima + teto próprio do relatório (16.000; notícias reais dão ~10.500 e no de
+      6.000 o corpus saía sempre truncado) + cliente de 30 s sem retentativa dentro de
+      proteção + prompt do validador avisado de que fonte em inglês traduzida CONTA. Ligar =
+      linha `report.corretor_ligado = true` em `agent_config` (apagar desliga, sem deploy).
+      **Por que desligado:** medido com a API real em 11/12. No fixture (todo em português):
+      0 de 18 rodadas apagaram número ancorado; o número inventado plantado caiu 18 de 18.
+      Nas notícias REAIS (metade em inglês), mesmos 6 textos e 3 repetições: o prompt
+      antigo apagou fato verdadeiro em 17 de 18 chamadas, o novo em 7 de 18 — 1 delas
+      número ("safra 2026/27", dos dados "2026-27"); os outros: "guerra do Irã", "saída de
+      Netanyahu", "WASDE de dezembro", "acima do esperado". Também: corta frase de opinião
+      da análise que o prompt `_ANALISE` MANDA escrever, e na política ACRESCENTA detalhe
+      do resumo apesar da regra "não acrescente". Medir de novo (pago, ~US$ 0,04/rodada):
+      `python -m backend.evals.corretor_relatorio --producao --secoes noticias,analise
+      --verdades "trecho1|trecho2"` — os trechos conferidos À MÃO nos itens do dia.
+      ⚠️ O prompt novo do validador vale também, com chave ou sem, para o `/api/send-report`
+      com 📊 (rota do n8n, parada desde 07/09).
+      ⛔ **Decisão do Matheus antes de ligar:** (1) aceitar a troca medida, ou modo sombra
+      (roda, grava antes/depois, entrega o original) por uma semana com NewsAPI real;
+      (2) o corretor pode cortar opinião da análise? Ver o PR.
+      🟡 O eval mensal (`hallucination-eval.yml`) não tem Supabase: lá o corretor fica sempre
+      desligado — a nota continua comparável, mas não mede o texto que sai depois de ligado.
+      🟡 Se ligar: falha/timeout/rejeição do corretor só vão a log; o boletim diário não conta
+      (achado 4 do Apolo, 11/12).
 - [ ] 🟡 Tirar `restart: always` da v1.8.2 TAMBÉM no compose antigo (feito só via `docker
       update`; se alguém subir a stack v1 pelo compose, volta). Ou apagar o container de vez.
 - [ ] 🟡 **O `<hoje>` NÃO chega ao relatório diário de verdade.** Ele existe em
