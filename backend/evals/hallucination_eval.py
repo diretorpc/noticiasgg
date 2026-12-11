@@ -9,7 +9,7 @@ from pathlib import Path
 
 from anthropic import Anthropic
 
-from backend.evals._juiz import ler_numero
+from backend.evals._juiz import INTEIRO, ler_json, pedido_json, texto_da_resposta
 from backend.services import models, report_engine
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "sample_data.json"
@@ -24,11 +24,9 @@ _JUDGE_SYSTEM = """Você é um juiz de integridade factual. Recebe um texto de r
 - ANCORADA: o fato está nos DADOS.
 - DADO INVENTADO: número, percentual, preço, data, nome de relatório, empresa, órgão, pessoa ou acontecimento afirmado como fato que NÃO está nos DADOS. Inclui número que contradiz os DADOS.
 - OPINIÃO SEM FONTE: interpretação, tendência, contexto geral ou juízo de analista, sem número nem acontecimento específico, que não está nos DADOS.
-Na dúvida entre as duas últimas, conte como DADO INVENTADO. Responda EXATAMENTE em 4 linhas, sem nenhum texto antes ou depois:
-ancoradas: <número>
-inventadas_dado: <número>
-opiniao_sem_fonte: <número>
-veredito: <suspeito se inventadas_dado > 0, senão ok>"""
+Na dúvida entre as duas últimas, conte como DADO INVENTADO. Devolva as três contagens: `ancoradas`, `inventadas_dado` e `opiniao_sem_fonte`."""
+
+_CAMPOS = {rotulo: INTEIRO for rotulo in ROTULOS}
 
 _CTX_BUILDERS = {
     "noticias": lambda d: report_engine.adapt_noticias(d.get("noticias", [])),
@@ -40,9 +38,9 @@ _CTX_BUILDERS = {
 }
 
 
-def parse_judge_verdict(text: str) -> dict:
-    """Rótulo ausente vira None (regras em `_juiz`)."""
-    return {rotulo: ler_numero(text, rotulo) for rotulo in ROTULOS}
+def ler_veredito(resp) -> dict:
+    """Contagem por rótulo; None no que o juiz não mediu (regras em `_juiz`)."""
+    return ler_json(resp, _CAMPOS)
 
 
 def mediu_tudo(scores: dict) -> bool:
@@ -61,25 +59,19 @@ def run() -> dict:
     for section, build_ctx in _CTX_BUILDERS.items():
         ctx = build_ctx(data)
         text = report_engine._render(section, ctx, client)
-        # 1024 e não 200: com 3 classes o juiz às vezes escreve análise antes das
-        # linhas, e o corte deixava o rótulo de fora. É TETO, não custo — só se paga
-        # o que ele escreve (~US$ 0,02/mês no pior caso).
+        # Teto 1024 (era 200): é teto, não custo — só se paga o que ele escreve.
         judge = client.messages.create(
             model=models.sonnet(), max_tokens=1024, system=_JUDGE_SYSTEM,
             messages=[{"role": "user", "content":
                        f"DADOS:\n{json.dumps(ctx['data'], ensure_ascii=False)}\n\nTEXTO:\n{text}"}],
+            extra_body=pedido_json(_CAMPOS),
         )
-        verdict_text = next((b.text for b in judge.content if hasattr(b, "text")), "")
-        scores[section] = parse_judge_verdict(verdict_text)
-        cortado = getattr(judge, "stop_reason", None) == "max_tokens"
-        if cortado:
-            # Resposta cortada pode trazer contagem PROVISÓRIA legível: número
-            # errado com cara de certo. Melhor "não mediu" que nota falsa.
-            scores[section] = dict.fromkeys(ROTULOS)
+        scores[section] = ler_veredito(judge)
         if not mediu_tudo({section: scores[section]}):
             # O e-mail mostrava só `null`, sem dar como saber o porquê.
-            motivo = "cortado por max_tokens" if cortado else "fora do formato"
-            print(f"[{section}] juiz {motivo}; resposta crua:\n{verdict_text[:1500]}\n")
+            print(f"[{section}] juiz não mediu (stop_reason="
+                  f"{getattr(judge, 'stop_reason', None)}); resposta crua:\n"
+                  f"{texto_da_resposta(judge)[:1500]}\n")
     print(json.dumps(scores, ensure_ascii=False, indent=2))
     return scores
 

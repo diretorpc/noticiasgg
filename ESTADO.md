@@ -1353,16 +1353,19 @@ python -c "from backend.collectors import news; print(news.source_health())"
       - fixture: 7 notícias (uma viral, para a seleção ter o que descartar) e 6 itens de
         política, todos com `resumo`/`url`/`publicado_em` como em produção;
       - juiz conta `inventadas_dado` (grave) e `opiniao_sem_fonte` (informativo) separados;
-      - leitor do juiz comum aos evals (`backend/evals/_juiz.py`): rótulo ausente é `None`,
-        nunca 0; só vale linha que COMEÇA com o rótulo, e vale a última; tolera negrito,
-        acento e espaço no lugar do `_`;
-      - `hallucination_eval` e `grounding_eval` saem 1 quando o juiz não mediu (formato,
-        corte por `max_tokens`, ou 0/0/0) e imprimem a resposta crua do juiz no log;
-        teto do juiz 1024 (era 200 e 120).
-      Medido em 11/12 pelos módulos de verdade (local, sem Supabase): os dois mediram tudo e
-      saíram 0; relatório diário com `inventadas_dado` 0 nas três seções. Numa rodada
-      anterior (script de diagnóstico, não o módulo), a análise teve 2 dados sem base
-      ("tensão comercial sino-americana", pecuária aquecida).
+      - juiz dos dois evals responde **JSON garantido pela API** (saída estruturada,
+        `backend/evals/_juiz.py`). Texto livre deu duas rodadas de revisão com grafia
+        nova a cada remendo do leitor (negrito, acento, preâmbulo, nome da classe igual
+        ao rótulo). Vai por `extra_body` porque o SDK fixado (`anthropic==0.69.0`) é
+        anterior ao `output_config` — provado com o 0.69.0 num ambiente isolado. Não é
+        `tool_choice` forçado de propósito: Sonnet 5.5/Opus 5.5 recusam com 400;
+      - campo ausente ou inválido é `None`, nunca 0; cortado (`max_tokens`) ou recusado
+        também; `hallucination_eval` e `grounding_eval` saem 1 quando o juiz não mediu
+        (ou contou 0/0/0) e imprimem a resposta crua no log; teto do juiz 1024.
+      Medido em 11/12 pelos módulos de verdade com o JSON (local, sem Supabase): os dois
+      mediram tudo e saíram 0; relatório diário com `inventadas_dado` 0 / 1 / 0. Numa
+      rodada de diagnóstico anterior, a análise teve 2 dados sem base ("tensão comercial
+      sino-americana", pecuária aquecida) — a análise oscila entre 0 e 2.
       **Atenção ao ler a nota da análise:** o prompt `_ANALISE` MANDA usar conhecimento
       próprio ("demanda global (especialmente China)… pecuária"), então `inventadas_dado`
       > 0 ali pode ser o prompt pedindo, não o modelo desobedecendo — decisão de produto.

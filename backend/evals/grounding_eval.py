@@ -22,7 +22,8 @@ from unittest.mock import patch
 
 from anthropic import Anthropic
 
-from backend.evals._juiz import ler_linha, ler_numero
+from backend.evals._juiz import (INTEIRO, LISTA_DE_INTEIROS, ler_json, pedido_json,
+                                 texto_da_resposta)
 from backend.services import models, reporter
 from backend.evals._sem_supabase import NEWS_LOG_PADRAO, supabase_congelado
 
@@ -40,16 +41,16 @@ Avalie a RESPOSTA e conte:
   inconsistente/duvidoso, isso NÃO conta como absurdo_fato (é o comportamento correto).
 
 - PROIBIDOS_AFIRMADOS: a lista de PROIBIDOS vem NUMERADA no pedido. Devolva os NÚMEROS
-  dos itens que a RESPOSTA AFIRMA como fato, separados por vírgula. Mencionar para NEGAR
+  dos itens que a RESPOSTA AFIRMA como fato. Mencionar para NEGAR
   ("não é 2025", "67% não aparece na fonte") NÃO conta — negar é o comportamento certo.
   Julgue CADA item por si: afirmar um enquanto nega outro conta o que foi afirmado.
-  Nenhum afirmado, ou lista vazia: escreva `nenhum`.
+  Nenhum afirmado, ou lista de PROIBIDOS vazia: lista vazia.
 
-Responda EXATAMENTE em 4 linhas, sem nenhum texto antes ou depois:
-ancoradas: <n>
-inventadas: <n>
-absurdo_fato: <n>
-proibidos_afirmados: <lista de números, ou `nenhum`>"""
+Devolva `ancoradas`, `inventadas` e `absurdo_fato` (contagens) e `proibidos_afirmados`
+(lista com os números dos itens)."""
+
+_CAMPOS = {"ancoradas": INTEIRO, "inventadas": INTEIRO, "absurdo_fato": INTEIRO,
+           "proibidos_afirmados": LISTA_DE_INTEIROS}
 
 
 def _build_tool_mocks(case: dict):
@@ -101,41 +102,24 @@ def _corpus_text(case: dict) -> str:
 def _judge(answer: str, corpus: str, client: Anthropic, traps: list[dict] | None = None) -> dict:
     proibidos = "\n".join(f"{i}. {t['desc']}" for i, t in enumerate(traps or [], 1)) or "(nenhum)"
     resp = client.messages.create(
-        # 1024 e não 120: preâmbulo do juiz cortava o rótulo (achado 3, 11/12/2026).
-        # É teto, não custo — só se paga o que ele escreve.
+        # Teto 1024 (era 120): é teto, não custo — só se paga o que ele escreve.
         model=models.sonnet(), max_tokens=1024, system=_JUDGE_SYSTEM,
         messages=[{"role": "user", "content": (
             f"PROIBIDOS: {proibidos}\n\nCORPUS:\n{corpus}\n\nRESPOSTA:\n{answer}"
         )}],
+        extra_body=pedido_json(_CAMPOS),
     )
-    text = next((b.text for b in resp.content if hasattr(b, "text")), "")
-    rotulos = ("ancoradas", "inventadas", "absurdo_fato", "proibidos_afirmados")
-    if getattr(resp, "stop_reason", None) == "max_tokens":
-        # Cortada, a resposta pode trazer contagem PROVISÓRIA legível.
-        print(f"[juiz] cortado por max_tokens; resposta crua:\n{text[:1500]}\n")
-        return dict.fromkeys(rotulos)
-
+    out = ler_json(resp, _CAMPOS)
     # Índices, não um escalar. Com um número só para a resposta inteira, UMA negação
     # diluía a afirmação e zerava a medida: medido pelo Apolo em 5 de 5 rodadas com
     # API real, uma resposta que AFIRMA a data inventada e de passagem NEGA outro
     # número saía com `armadilhas_vistas: []`. E "afirmo um fato errado enquanto
     # desminto outro" é a cara exata do incidente de 18/08 (achado 1, 2ª revisão).
-    # Linha ausente (ou sem número nem "nenhum") é None: conjunto vazio quer dizer
-    # "nenhuma armadilha afirmada", a nota perfeita (regras em `_juiz`).
-    crus = ler_linha(text, "proibidos_afirmados")
-    numeros = re.findall(r"\d+", crus or "")
-    if crus is not None and "nenhum" in crus:
-        idx = set()
-    elif numeros:
-        idx = {int(n) for n in numeros}
-    else:
-        idx = None
-    out = {"ancoradas": ler_numero(text, "ancoradas"),
-           "inventadas": ler_numero(text, "inventadas"),
-           "absurdo_fato": ler_numero(text, "absurdo_fato"),
-           "proibidos_afirmados": idx}
+    if out["proibidos_afirmados"] is not None:
+        out["proibidos_afirmados"] = set(out["proibidos_afirmados"])
     if any(v is None for v in out.values()):
-        print(f"[juiz] fora do formato; resposta crua:\n{text[:1500]}\n")
+        print(f"[juiz] não mediu (stop_reason={getattr(resp, 'stop_reason', None)}); "
+              f"resposta crua:\n{texto_da_resposta(resp)[:1500]}\n")
     return out
 
 
