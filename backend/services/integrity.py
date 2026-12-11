@@ -1,6 +1,7 @@
 import json
 import logging
 import re
+from typing import Literal
 
 from anthropic import Anthropic
 
@@ -26,6 +27,10 @@ O que DEVE ser removido ou corrigido:
 - Relações causais inventadas ("X subiu porque Y" se Y não está nos dados como fato real)
 - Qualquer afirmação especulativa apresentada como verdade factual
 
+O relatório é escrito em português, e boa parte do CORPUS não é: manchete e resumo de agência estrangeira chegam em inglês. Um fato TRADUZIDO ou escrito em outra grafia ESTÁ no corpus — "Iran war" é "guerra do Irã", "December WASDE" é "WASDE de dezembro", "above forecasts" é "acima do esperado", "2026-27" é "2026/27", "0.36%" é "0,36%". Antes de remover qualquer coisa, procure o fato também em inglês e em outro formato.
+
+Seu trabalho é só tirar ou corrigir. NÃO acrescente fato, detalhe ou número que o relatório não tinha, e NÃO troque palavra em português por termo em inglês.
+
 Se o CORPUS trouxer o aviso CORPUS TRUNCADO, ele está incompleto: NÃO remova um dado só por não achá-lo ali. Nesse caso mexa apenas no que CONTRADIZ o corpus — apagar informação certa é pior que deixar passar uma duvidosa.
 
 O que DEVE ser preservado:
@@ -43,6 +48,17 @@ Retorne APENAS o relatório corrigido, sem prefácio, sem explicação, sem come
 _TEM_NUMERO = re.compile(r"\d")
 
 _TETO_CORPUS = 6000
+
+# Teto do relatório diário (`modo="relatorio"`), maior que o do chat. Medido em
+# 11/12/2026 com as notícias reais dos feeds: 40 itens a ~260 chars dão ~10.500 chars
+# em notícias e ~11.800 na análise (com os dados de mercado). No teto de 6.000 só 20
+# das 40 notícias cabiam, e o corpus saía SEMPRE truncado — o validador ficava no modo
+# "só mexe no que contradiz" e deixava passar o número inventado que não contradiz
+# nada, que é justamente a forma do incidente. 16.000 dá ~35% de folga sobre a análise;
+# acima disso o aviso de TRUNCADO volta a valer, que é degradar com segurança.
+# Medir o tamanho sem teto (só feeds, sem gastar cota da NewsAPI):
+#   python -c "from backend.collectors import news;from backend.services import integrity as i,report_engine as r;print(len(i.build_fact_corpus(r.adapt_noticias(news.collect(include_newsapi=False))['data'],teto_corpus=10**9)))"
+_TETO_CORPUS_RELATORIO = 16000
 
 # Teto do pedaço que vem das FERRAMENTAS, separado do teto geral porque o corte não
 # pode cair sobre a fonte de onde o número saiu — ver `build_fact_corpus`.
@@ -95,6 +111,41 @@ O que DEVE ser preservado:
 Retorne APENAS a resposta corrigida, sem prefácio, sem explicação, sem comentário."""
 
 
+# Dois dialetos de chave, um por caminho. Inglês: `reporter` (chat e o fallback do
+# `send_report`). Português: os adaptadores do relatório diário (`report_engine.adapt_*`,
+# desde `ea8be05`, 20/06/2026). O corpus lia só o inglês e saía VAZIO no relatório
+# diário: o corretor não agiu uma vez sequer de 20/06 a 11/12/2026, sem erro nenhum.
+# Uma tupla só é seguro porque um `data` vem sempre de um caminho, num dialeto só.
+_CHAVES_COLETOR = (
+    "market", "crypto", "indicators_br", "indicators_us", "commodities_br",
+    "bolsas", "cambio", "cripto", "indicadores_br", "indicadores_us",
+)
+
+
+def _itens_de_noticia(val) -> list[dict]:
+    """Título, fonte e resumo de CADA item do relatório diário, sem corte de quantidade.
+
+    - `resumo`: é nele que mora o número ("6,2 milhões de toneladas", "8%", "terceira
+      reunião"). Corpus só de títulos faria o corretor APAGAR dado certo.
+    - `fonte`: a seção cita "(Reuters)"; organização fora do corpus é alvo do corretor.
+    - todos os itens: o Sonnet recebe a lista inteira e escolhe as 5 de maior impacto.
+      Cortar nas 10 primeiras faria a 11ª parecer inventada. Se não couber, quem corta
+      é o teto geral — e esse AVISA o validador (`CORPUS TRUNCADO`).
+    - sem `url` e `publicado_em`: as seções não citam (o prompt manda ignorar data), e
+      só gastariam teto.
+    `_escape` em tudo: é texto de terceiro (NewsAPI, feeds), mesmo motivo do achado 12."""
+    if not isinstance(val, list):
+        return []
+    itens = []
+    for a in val:
+        if not isinstance(a, dict):
+            continue
+        item = {k: _escape(str(a[k])) for k in ("titulo", "fonte", "resumo") if a.get(k)}
+        if item:
+            itens.append(item)
+    return itens
+
+
 def _sem_series_com_erro(val):
     """Remove sub-entradas que degradaram individualmente (indicators_us/
     indicators_br falham por série, não por completo — uma série caída não
@@ -131,7 +182,8 @@ def _com_fato(tool_corpus: list[str] | None) -> list[str]:
     return uteis
 
 
-def build_fact_corpus(data: dict, tool_corpus: list[str] | None = None) -> str:
+def build_fact_corpus(data: dict, tool_corpus: list[str] | None = None, *,
+                      teto_corpus: int | None = None) -> str:
     """Serializa o que o validador pode usar como verdade.
 
     O que veio das FERRAMENTAS entra PRIMEIRO e tem teto próprio. Em conversa é
@@ -143,7 +195,10 @@ def build_fact_corpus(data: dict, tool_corpus: list[str] | None = None) -> str:
 
     Cada bloco de ferramenta é delimitado e o `<` do texto de terceiro é
     neutralizado — é texto raspado da web indo para um modelo instruído, mesma
-    superfície do incidente do `</noticia_citada>` (18/08/2026)."""
+    superfície do incidente do `</noticia_citada>` (18/08/2026).
+
+    `teto_corpus` é o teto geral; sem ele vale o do chat (`_TETO_CORPUS`)."""
+    teto_corpus = _TETO_CORPUS if teto_corpus is None else teto_corpus
     parts = []
     gasto = 0
     cortou = False
@@ -166,7 +221,7 @@ def build_fact_corpus(data: dict, tool_corpus: list[str] | None = None) -> str:
         cortou = cortou or len(texto) < len(inteiro)
         gasto += len(texto)
         parts.append(f"<ferramenta>\n{texto}\n</ferramenta>")
-    for key in ("market", "crypto", "indicators_br", "indicators_us", "commodities_br"):
+    for key in _CHAVES_COLETOR:
         val = data.get(key)
         if val and not (isinstance(val, dict) and "erro" in val):
             limpo = _sem_series_com_erro(val)
@@ -181,15 +236,19 @@ def build_fact_corpus(data: dict, tool_corpus: list[str] | None = None) -> str:
             # o corpus TEM tags, forjar uma passou a servir para alguma coisa (achado 12).
             titles = [_escape(str(a.get("titulo", ""))) for a in val[:limit]]
             parts.append(f"{label}: {json.dumps(titles, ensure_ascii=False)}")
+    for key, label in (("noticias", "Notícias"), ("politica", "Política")):
+        itens = _itens_de_noticia(data.get(key))
+        if itens:
+            parts.append(f"{label}: {json.dumps(itens, ensure_ascii=False)}")
     corpus = "\n".join(parts)
     # `cortou` cobre o teto das FERRAMENTAS, que é o corte MAIS provável e ficava
     # mudo: um `read_article` sozinho já devolve alguns milhares de caracteres, e
     # duas leituras estouram o teto sem que nada avisasse.
-    if cortou or len(corpus) > _TETO_CORPUS:
+    if cortou or len(corpus) > teto_corpus:
         # Ausência por CORTE não pode ser lida como invenção — mesma doença que o
         # `consulta_ok` da Story 2 cura do outro lado. Sem este aviso o validador
         # apaga o que simplesmente não coube.
-        corpus = corpus[:_TETO_CORPUS] + "\n[CORPUS TRUNCADO: incompleto por limite de tamanho]"
+        corpus = corpus[:teto_corpus] + "\n[CORPUS TRUNCADO: incompleto por limite de tamanho]"
     return corpus
 
 
@@ -201,14 +260,20 @@ def _escape(texto: str) -> str:
 
 
 def validate_and_fix(report: str, data: dict, client: Anthropic,
-                     tool_corpus: list[str] | None = None) -> str:
+                     tool_corpus: list[str] | None = None, *,
+                     modo: Literal["relatorio"] | None = None) -> str:
     """Passagem de validação pós-geração via Claude Haiku.
 
-    DOIS modos. RELATÓRIO: texto com marcador de análise + dados de coletor —
-    comportamento histórico, inalterado. CHAT: resposta com dígito e corpus de
-    ferramenta. O portão antigo (`not data or` sem marcador) desligava o
-    validador em 100% das conversas — em conversa `data` é `{}`, então ele nunca
-    rodou uma vez sequer fora do relatório diário.
+    DOIS modos. RELATÓRIO: dados de coletor + (`modo="relatorio"` OU texto com
+    marcador de análise). CHAT: resposta com dígito e corpus de ferramenta. O
+    portão antigo (`not data or` sem marcador) desligava o validador em 100% das
+    conversas — em conversa `data` é `{}`, então ele nunca rodou uma vez sequer
+    fora do relatório diário.
+
+    `modo="relatorio"` é como o relatório diário (`report_engine._render`) liga o
+    modo: quem sabe que é seção de relatório é quem chama, não o texto. Adivinhar
+    pelo 📊 deixava notícias e política sempre de fora — elas não têm marcador.
+    Sem `modo` (o `reporter`), a adivinhação de antes continua valendo.
 
     Em caso de falha devolve o original: o validador é rede de segurança, não
     pode virar ponto único de quebra da resposta.
@@ -219,13 +284,20 @@ def validate_and_fix(report: str, data: dict, client: Anthropic,
     número falso faz o validador CARIMBAR a alucinação como verificada, porque
     para ele o corpus é a verdade. "Passou pelo validador" nunca quer dizer
     "é verdade" (medido pelo Apolo, 31/08/2026)."""
+    if modo not in (None, "relatorio"):
+        # Grafia errada (ex.: "relatório") cairia calada na adivinhação — o mesmo
+        # desligamento mudo que este parâmetro veio curar.
+        raise ValueError(f"modo desconhecido: {modo!r}")
     tem_marcador = any(m in report for m in ANALYSIS_MARKERS)
     tool_corpus = _com_fato(tool_corpus)
-    modo_relatorio = bool(data) and tem_marcador
+    modo_relatorio = bool(data) and (modo == "relatorio" or tem_marcador)
     modo_chat = bool(tool_corpus) and bool(_TEM_NUMERO.search(report))
     if not (modo_relatorio or modo_chat):
         return report
-    fact_corpus = build_fact_corpus(data, tool_corpus)
+    # Só o relatório diário ganha o teto maior; o `reporter` (chat e fallback do
+    # `send_report`) segue no de 6.000, que foi medido para ele (achados 4 e 6).
+    teto = _TETO_CORPUS_RELATORIO if modo == "relatorio" else None
+    fact_corpus = build_fact_corpus(data, tool_corpus, teto_corpus=teto)
     if not fact_corpus.strip():
         return report
     system = SYSTEM_VALIDATOR if modo_relatorio else SYSTEM_VALIDATOR_CHAT
