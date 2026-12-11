@@ -152,6 +152,23 @@ def test_modo_relatorio_com_corpus_vazio_nao_chama_o_haiku():
 
 
 @pytest.mark.unit
+def test_saida_cortada_por_max_tokens_devolve_o_original():
+    """Correção cortada no meio passa no piso de 25% e iria ao usuário pela metade."""
+    class _Cortado:
+        def __init__(self):
+            self.messages = self
+
+        def create(self, **kwargs):
+            r = _Resp("📰 NOTÍCIAS\n1. *Copom mantém Selic* — pela terceira reunião se")
+            r.stop_reason = "max_tokens"
+            return r
+
+    original = "📰 NOTÍCIAS\n1. *Copom mantém Selic* — pela terceira reunião seguida (Valor)"
+    data = {"noticias": [{"titulo": "Copom mantém Selic", "fonte": "Valor"}]}
+    assert integrity.validate_and_fix(original, data, _Cortado(), modo="relatorio") == original
+
+
+@pytest.mark.unit
 def test_modo_desconhecido_falha_alto():
     with pytest.raises(ValueError):
         integrity.validate_and_fix("x", {"noticias": [{"titulo": "a"}]}, object(),

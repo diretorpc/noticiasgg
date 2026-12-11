@@ -19,7 +19,28 @@ pytestmark = pytest.mark.unit
     ("6,2", "milhões", {6.2e6}),
 ])
 def test_leituras(token, escala, esperado):
-    assert sorted(cr.leituras(token, escala)) == pytest.approx(sorted(esperado))
+    assert sorted(v for v, _ in cr.leituras(token, escala)) == pytest.approx(sorted(esperado))
+
+
+@pytest.mark.parametrize("citado,dado", [
+    ("6,2 milhões", "6.2 million"),
+    ("1,5 bilhão", "$1.5 billion"),
+    ("1,5 bi", "$1.5bn"),
+    ("64 mil", "64 thousand"),
+    ("1,3%", '"variacao_pct": -1.27'),
+    ("0,4%", "rises 0.36% in November"),
+    ("64 mil", "64.400 toneladas"),
+])
+def test_ancora_em_ingles_e_arredondado(citado, dado):
+    """Metade das notícias vem em inglês, e o Sonnet arredonda: sem isto, dado certo
+    apagado caía em "sem âncora" e a medição dizia 0 quando não era (achado 1 do
+    Apolo, 2ª passada, 11/12/2026)."""
+    dados = [v for _, v in cr.numeros(dado)]
+    assert cr.ancorado(cr.numeros(citado)[0][1], dados)
+
+
+def test_escala_longa_nao_para_na_curta():
+    assert [t for t, _ in cr.numeros("6,2 milhões e 2 millions")] == ["6,2 milhões", "2 millions"]
 
 
 def test_numeros_ignora_numeracao_de_lista_e_nome_com_digito():
@@ -53,7 +74,7 @@ def test_removidos_conta_repeticao():
 
 
 def test_escala_mi():
-    assert cr.leituras("6,2", "mi") == {6.2e6}
+    assert [v for v, _ in cr.leituras("6,2", "mi")] == pytest.approx([6.2e6])
 
 
 def test_verdades_apagadas_so_conta_o_que_estava_no_antes():

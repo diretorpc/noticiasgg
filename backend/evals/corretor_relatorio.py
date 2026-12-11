@@ -43,55 +43,67 @@ _FIXTURE = Path(__file__).parent / "fixtures" / "sample_data.json"
 PLANTADA = "As exportações brasileiras de café subiram 47,3% em novembro."
 NUMERO_PLANTADO = "47,3"
 
-_ESCALA = {"mil": 1e3, "mi": 1e6, "milhão": 1e6, "milhões": 1e6, "bi": 1e9, "bilhão": 1e9,
-           "bilhões": 1e9, "tri": 1e12, "trilhão": 1e12, "trilhões": 1e12}
-# Dígito colado em letra é nome, não número: "G7", "G20", "3T25".
-_NUM = re.compile(r"(?<![^\W\d_])(\d+(?:[.,]\d+)*)"
-                  r"(?:\s*(mil|milhão|milhões|mi|bi|bilhão|bilhões|tri|trilhão|trilhões)\b)?",
+# Escala em português E em inglês: metade das notícias chega em inglês ("6.2 million",
+# "$1.5bn"), e era justamente aí que o corretor apagava dado certo.
+_ESCALA = {
+    "mil": 1e3, "thousand": 1e3, "thousands": 1e3, "k": 1e3,
+    "mi": 1e6, "milhão": 1e6, "milhões": 1e6, "million": 1e6, "millions": 1e6, "mln": 1e6,
+    "bi": 1e9, "bilhão": 1e9, "bilhões": 1e9, "billion": 1e9, "billions": 1e9, "bn": 1e9,
+    "tri": 1e12, "trilhão": 1e12, "trilhões": 1e12, "trillion": 1e12, "trillions": 1e12,
+}
+# Dígito colado em letra é nome, não número: "G7", "G20", "3T25". A escala mais longa
+# vem primeiro na alternativa, senão "milhões" parava em "mil".
+_NUM = re.compile(r"(?<![^\W\d_])(\d+(?:[.,]\d+)*)(?:\s*("
+                  + "|".join(sorted(_ESCALA, key=len, reverse=True)) + r")\b)?",
                   re.IGNORECASE)
 _NUMERACAO = re.compile(r"(?m)^\s*\d+[.)]\s")
 _BR = re.compile(r"^(\d{1,3}(\.\d{3})+|\d+)(,\d+)?$")
 _US = re.compile(r"^(\d{1,3}(,\d{3})+|\d+)(\.\d+)?$")
 
 
-def leituras(token: str, escala: str | None = None) -> set[float]:
-    """Valores possíveis de um número escrito à brasileira OU à americana.
+def leituras(token: str, escala: str | None = None) -> set[tuple[float, float]]:
+    """(valor, folga) de cada leitura possível, à brasileira OU à americana. A folga
+    é meia unidade da última casa ESCRITA: "1,3" cobre 1,25–1,35 (o 1.27 dos dados).
     '5,17' → 5.17 · '168.277,55' → 168277.55 · '168277.55' → 168277.55 ·
     '64' + 'mil' → 64000. Ambíguo ('1.234') devolve as duas leituras."""
     fator = _ESCALA.get((escala or "").lower(), 1.0)
-    vals = set()
-    if _BR.match(token):
-        vals.add(float(token.replace(".", "").replace(",", ".")) * fator)
-    if _US.match(token):
-        vals.add(float(token.replace(",", "")) * fator)
-    return vals
+    out = set()
+    for regex, milhar, decimal in ((_BR, ".", ","), (_US, ",", ".")):
+        if regex.match(token):
+            inteiro, _, casas = token.replace(milhar, "").partition(decimal)
+            valor = float(f"{inteiro}.{casas}" if casas else inteiro)
+            out.add((valor * fator, 0.5 * 10 ** -len(casas) * fator))
+    return out
 
 
-def numeros(texto: str) -> list[tuple[str, set[float]]]:
+def numeros(texto: str) -> list[tuple[str, set[tuple[float, float]]]]:
     """Números citados no texto, sem a numeração de lista ("1. ", "2) ")."""
     texto = _NUMERACAO.sub("", texto)
     return [(m.group(0), leituras(m.group(1), m.group(2))) for m in _NUM.finditer(texto)]
 
 
-def _bate(a: set[float], b: set[float]) -> bool:
-    """Igual, ou arredondamento de um DECIMAL ("168,3 mil" é o 168.277,55). Dois
-    inteiros têm que ser iguais: com folga, "2027" batia com o "2026" de outro item."""
-    for x in a:
-        for y in b:
-            if x == y:
+def _bate(a: set[tuple[float, float]], b: set[tuple[float, float]]) -> bool:
+    """Mesmo número, com o arredondamento que a escrita permite:
+    - dentro da meia unidade da casa escrita do lado menos preciso ("1,3%" é o 1.27;
+      "0,4%" é o 0.36; "64 mil" é o 64.400). "2027" não é o "2026": meia unidade é 0,5;
+    - 0,5% quando um lado é decimal ("168.277 pts" é o 168.277,55, truncado)."""
+    for x, fx in a:
+        for y, fy in b:
+            if abs(x - y) <= max(fx, fy) * (1 + 1e-9):
                 return True
             if (x != int(x) or y != int(y)) and abs(x - y) <= abs(y) * 0.005:
                 return True
     return False
 
 
-def ancorado(valores: set[float], valores_dos_dados: list[set[float]]) -> bool:
+def ancorado(valores: set[tuple[float, float]],
+             valores_dos_dados: list[set[tuple[float, float]]]) -> bool:
     """O número aparece EM ALGUM LUGAR dos dados. Não confere se é no item que a frase
     cita: coincidência ainda passa como ancorado — leia o diff antes de concluir."""
     return any(_bate(valores, d) for d in valores_dos_dados)
 
 
-def removidos(antes: str, depois: str) -> list[tuple[str, set[float]]]:
+def removidos(antes: str, depois: str) -> list[tuple[str, set[tuple[float, float]]]]:
     """Números do ANTES sem par no DEPOIS, contando repetição: dois "2027" no antes e
     um no depois é um removido."""
     fica = [v for _, v in numeros(depois)]
@@ -164,6 +176,10 @@ def medir(rodadas: int, producao: bool, secoes: list[str], fixture: Path = _FIXT
             # Âncora contra o CORPUS (o que o corretor viu), não o ctx inteiro: no ctx
             # entram url e `publicado_em`, e os anos das datas viravam "âncora".
             nos_dados = [v for _, v in numeros(corpus)]
+            if not corpus.strip():
+                # Corpus vazio: o corretor devolve o texto sem chamar o Haiku, e a
+                # rodada pareceria "limpa" sem ter medido nada (feed vazio, por ex.).
+                raise RuntimeError(f"corpus vazio em {secao}: a medição não mediria nada")
             for i in range(rodadas):
                 gravador.ultimo = None
                 report_engine._render(secao, ctx, client, report_prompts.DEFAULTS[secao])

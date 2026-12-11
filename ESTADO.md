@@ -1398,14 +1398,18 @@ python -c "from backend.collectors import news; print(news.source_health())"
       6.000 o corpus saía sempre truncado) + cliente de 30 s sem retentativa dentro de
       proteção + prompt do validador avisado de que fonte em inglês traduzida CONTA. Ligar =
       linha `report.corretor_ligado = true` em `agent_config` (apagar desliga, sem deploy).
-      **Por que desligado:** medido com a API real (`python -m backend.evals.corretor_relatorio`,
-      com `--producao` para as notícias dos feeds): no fixture (todo em português) 0 de 18
-      rodadas apagaram número ancorado e o número inventado plantado caiu 18 de 18; nas
-      notícias REAIS (metade em inglês) o prompt antigo apagou fato verdadeiro 18 vezes em
-      99 checagens ("guerra do Irã", "saída de Netanyahu", "safra 2026/27", "WASDE de
-      dezembro", "acima do esperado"), e o novo ainda 7 em 99 — 1 delas número (2026/27).
-      Também: corta frase de opinião da análise que o prompt `_ANALISE` MANDA escrever, e na
-      política ACRESCENTA detalhe do resumo apesar da regra "não acrescente".
+      **Por que desligado:** medido com a API real em 11/12. No fixture (todo em português):
+      0 de 18 rodadas apagaram número ancorado; o número inventado plantado caiu 18 de 18.
+      Nas notícias REAIS (metade em inglês), mesmos 6 textos e 3 repetições: o prompt
+      antigo apagou fato verdadeiro em 17 de 18 chamadas, o novo em 7 de 18 — 1 delas
+      número ("safra 2026/27", dos dados "2026-27"); os outros: "guerra do Irã", "saída de
+      Netanyahu", "WASDE de dezembro", "acima do esperado". Também: corta frase de opinião
+      da análise que o prompt `_ANALISE` MANDA escrever, e na política ACRESCENTA detalhe
+      do resumo apesar da regra "não acrescente". Medir de novo (pago, ~US$ 0,04/rodada):
+      `python -m backend.evals.corretor_relatorio --producao --secoes noticias,analise
+      --verdades "trecho1|trecho2"` — os trechos conferidos À MÃO nos itens do dia.
+      ⚠️ O prompt novo do validador vale também, com chave ou sem, para o `/api/send-report`
+      com 📊 (rota do n8n, parada desde 07/09).
       ⛔ **Decisão do Matheus antes de ligar:** (1) aceitar a troca medida, ou modo sombra
       (roda, grava antes/depois, entrega o original) por uma semana com NewsAPI real;
       (2) o corretor pode cortar opinião da análise? Ver o PR.

@@ -190,7 +190,7 @@ def test_corretor_desligado_entrega_o_texto_do_sonnet_sem_chamar_o_haiku(monkeyp
     (None, False), (False, False), ("true", False), ("sim", False), (1, False), (True, True),
 ])
 def test_chave_do_corretor_so_liga_com_booleano(monkeypatch, valor, ligado):
-    """Desligado por padrão: o merge não muda o que vai ao WhatsApp. Só `true` (o
+    """Desligado por padrão: o merge não muda o relatório diário (cron, painel). Só `true` (o
     booleano do JSON) liga — texto ou número na tabela não podem ligar por engano."""
     monkeypatch.undo()
     monkeypatch.setattr(re.config, "get",
