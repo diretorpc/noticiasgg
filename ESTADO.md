@@ -1361,7 +1361,9 @@ python -c "from backend.collectors import news; print(news.source_health())"
         `tool_choice` forçado de propósito: Sonnet 5.5/Opus 5.5 recusam com 400;
       - campo ausente ou inválido é `None`, nunca 0; cortado (`max_tokens`) ou recusado
         também; `hallucination_eval` e `grounding_eval` saem 1 quando o juiz não mediu
-        (ou contou 0/0/0) e imprimem a resposta crua no log; teto do juiz 1024.
+        (ou contou 0/0/0) e imprimem a resposta crua no log; teto do juiz 4096 (folga
+        para modelo que pensa por padrão); bloco de tipo desconhecido antes do JSON é
+        pulado (o SDK 0.69.0 o monta como `TextBlock` com `text=None`).
       Medido em 11/12 pelos módulos de verdade com o JSON (local, sem Supabase): os dois
       mediram tudo e saíram 0; relatório diário com `inventadas_dado` 0 / 1 / 0. Numa
       rodada de diagnóstico anterior, a análise teve 2 dados sem base ("tensão comercial

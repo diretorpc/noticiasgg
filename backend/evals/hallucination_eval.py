@@ -59,9 +59,11 @@ def run() -> dict:
     for section, build_ctx in _CTX_BUILDERS.items():
         ctx = build_ctx(data)
         text = report_engine._render(section, ctx, client)
-        # Teto 1024 (era 200): é teto, não custo — só se paga o que ele escreve.
+        # Teto 4096 (era 200): é teto, não custo — só se paga o que ele
+        # escreve. Folga para modelo que pensa por padrão (os 5.5): o raciocínio
+        # conta no teto, e estourar dá `max_tokens` = "não mediu" todo mês.
         judge = client.messages.create(
-            model=models.sonnet(), max_tokens=1024, system=_JUDGE_SYSTEM,
+            model=models.sonnet(), max_tokens=4096, system=_JUDGE_SYSTEM,
             messages=[{"role": "user", "content":
                        f"DADOS:\n{json.dumps(ctx['data'], ensure_ascii=False)}\n\nTEXTO:\n{text}"}],
             extra_body=pedido_json(_CAMPOS),

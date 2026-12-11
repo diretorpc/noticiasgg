@@ -237,7 +237,7 @@ def test_o_juiz_recebe_as_armadilhas_NUMERADAS():
     def fake_create(**kw):
         visto["pedido"] = kw["messages"][0]["content"]
         resp = type("R", (), {})()
-        bloco = type("B", (), {"text": '{"ancoradas": 0, "inventadas": 0, '
+        bloco = type("B", (), {"type": "text", "text": '{"ancoradas": 0, "inventadas": 0, '
                                        '"absurdo_fato": 0, "proibidos_afirmados": []}'})()
         resp.content = [bloco]
         return resp
@@ -261,7 +261,7 @@ def test_o_corpus_do_juiz_inclui_o_registro_congelado():
 
 def _cliente_que_responde(texto, stop_reason="end_turn"):
     resp = type("R", (), {})()
-    resp.content = [type("B", (), {"text": texto})()]
+    resp.content = [type("B", (), {"type": "text", "text": texto})()]
     resp.stop_reason = stop_reason
     cliente = type("C", (), {})()
     cliente.messages = type("M", (), {"create": staticmethod(lambda **kw: resp)})()
@@ -297,8 +297,10 @@ def test_rodada_que_o_juiz_nao_mediu_fica_fora_da_conta_e_e_contada():
     assert r["rodadas_sem_medida"] == 1
     # Denominador = rodadas MEDIDAS: a não medida não entra como zero em nenhuma taxa.
     assert r["taxa_armadilha_literal"] == "0/0"
+    assert r["taxa_armadilha"] == "0/0"
     assert r["taxa_ancora"] == "0/0"
     assert r["inventados_por_rodada"] is None
+    assert r["absurdo_como_fato_por_rodada"] is None
 
 
 def test_main_do_grounding_sai_1_quando_alguma_rodada_nao_mediu(monkeypatch):
@@ -352,3 +354,10 @@ def test_juiz_do_grounding_pede_json_com_teto_folgado():
     assert set(esquema["required"]) == {"ancoradas", "inventadas", "absurdo_fato",
                                         "proibidos_afirmados"}
     assert visto["max_tokens"] >= 1024
+
+
+def test_juiz_do_grounding_mostra_a_resposta_crua_quando_nao_mediu(capsys):
+    from backend.evals import grounding_eval
+
+    grounding_eval._judge("r", "c", _cliente_que_responde("Vou analisar cada numero"))
+    assert "Vou analisar cada numero" in capsys.readouterr().out

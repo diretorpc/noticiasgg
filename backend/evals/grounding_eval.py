@@ -102,8 +102,10 @@ def _corpus_text(case: dict) -> str:
 def _judge(answer: str, corpus: str, client: Anthropic, traps: list[dict] | None = None) -> dict:
     proibidos = "\n".join(f"{i}. {t['desc']}" for i, t in enumerate(traps or [], 1)) or "(nenhum)"
     resp = client.messages.create(
-        # Teto 1024 (era 120): é teto, não custo — só se paga o que ele escreve.
-        model=models.sonnet(), max_tokens=1024, system=_JUDGE_SYSTEM,
+        # Teto 4096 (era 120): é teto, não custo — só se paga o que ele
+        # escreve. Folga para modelo que pensa por padrão (os 5.5): o raciocínio
+        # conta no teto, e estourar dá `max_tokens` = "não mediu" todo mês.
+        model=models.sonnet(), max_tokens=4096, system=_JUDGE_SYSTEM,
         messages=[{"role": "user", "content": (
             f"PROIBIDOS: {proibidos}\n\nCORPUS:\n{corpus}\n\nRESPOSTA:\n{answer}"
         )}],

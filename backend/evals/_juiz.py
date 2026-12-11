@@ -19,8 +19,13 @@ LISTA_DE_INTEIROS = {"type": "array", "items": {"type": "integer"}}
 def pedido_json(campos: dict) -> dict:
     """Vai no `extra_body` da chamada: o SDK fixado em `requirements.txt`
     (anthropic==0.69.0) é anterior ao parâmetro `output_config`, e a API o aceita
-    do mesmo jeito (medido em 11/12/2026 com o Sonnet padrão de `models.py`). É o
-    caminho que segue valendo nos modelos que recusam `tool_choice` forçado."""
+    do mesmo jeito (medido em 11/12/2026 com o Sonnet padrão de `models.py`, no
+    0.69.0 e no 0.113.0). Saída estruturada, e não `tool_choice` forçado, porque os
+    modelos 5.5 recusam o forçado com 400.
+
+    AO ATUALIZAR O SDK: passar a `output_config=` nomeado e TIRAR o `extra_body`.
+    O SDK junta os dois de forma rasa e o `extra_body` vence — um `output_config`
+    nomeado (ex.: `effort`) somiria calado (achado 3, 3ª revisão do Apolo)."""
     return {"output_config": {"format": {"type": "json_schema", "schema": {
         "type": "object",
         "properties": campos,
@@ -30,7 +35,15 @@ def pedido_json(campos: dict) -> dict:
 
 
 def texto_da_resposta(resp) -> str:
-    return next((b.text for b in resp.content if hasattr(b, "text")), "")
+    """Texto do primeiro bloco de TIPO `text`. Filtrar por "tem `.text`" não basta:
+    o SDK fixado monta bloco de tipo que não conhece como `TextBlock`, às vezes com
+    `text=None` — e `json.loads(None)` derrubava o eval inteiro (achado 1, 3ª
+    revisão do Apolo). Bloco de thinking antes do texto já é pulado por aqui."""
+    for bloco in resp.content:
+        texto = getattr(bloco, "text", None)
+        if getattr(bloco, "type", None) == "text" and isinstance(texto, str):
+            return texto
+    return ""
 
 
 def ler_json(resp, campos: dict) -> dict:
@@ -41,7 +54,7 @@ def ler_json(resp, campos: dict) -> dict:
         return vazio
     try:
         obj = json.loads(texto_da_resposta(resp))
-    except ValueError:
+    except (ValueError, TypeError):
         return vazio
     if not isinstance(obj, dict):
         return vazio

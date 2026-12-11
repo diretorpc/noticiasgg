@@ -121,3 +121,17 @@ def test_fixture_tem_itens_para_o_prompt_escolher(secao):
     # (11/12/2026). Mais de 5 para a SELEÇÃO ter o que descartar.
     data = json.loads(he._FIXTURE.read_text(encoding="utf-8"))
     assert len(data[secao]) > 5
+
+
+@pytest.mark.parametrize("texto_do_estranho", [None, "resumo do raciocinio"])
+def test_bloco_de_tipo_desconhecido_antes_do_json_nao_atrapalha(texto_do_estranho):
+    # O SDK fixado (0.69.0) monta bloco de tipo que não conhece como `TextBlock`, com
+    # `text=None` ou com outro texto. Sem filtrar pelo TIPO, `json.loads(None)`
+    # estourava TypeError e derrubava a rodada inteira (achado 1, 3ª revisão do Apolo).
+    resp = _juiz(**OK)
+    resp.content.insert(0, type("X", (), {"type": "novo_tipo", "text": texto_do_estranho})())
+    assert he.ler_veredito(resp) == OK
+
+
+def test_json_que_nao_e_objeto_nao_mediu():
+    assert he.ler_veredito(_Resposta("[1, 2]")) == NADA
