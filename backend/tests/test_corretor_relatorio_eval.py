@@ -39,8 +39,31 @@ def test_ancora_em_ingles_e_arredondado(citado, dado):
     assert cr.ancorado(cr.numeros(citado)[0][1], dados)
 
 
-def test_escala_longa_nao_para_na_curta():
+@pytest.mark.parametrize("citado,dado", [
+    ("2,3%", "escala 6x1 em 2 etapas"),
+    ("2027", "2 thousand barrels"),
+    ("2026", "up 2k"),
+    ("700 pontos", "1 thousand"),
+])
+def test_dado_impreciso_nao_ancora_numero_mais_preciso(citado, dado):
+    """A folga é a do número CITADO. Com a folga do dado, um "2" solto no corpus (±0,5)
+    ancorava "2,3%" inventado, e o juiz contava como "apagou dado certo" o acerto do
+    corretor: 76 de 99 decimais inventados "ancorados" nas notícias reais (achado do
+    Apolo, 3ª passada, 11/12/2026)."""
+    dados = [v for _, v in cr.numeros(dado)]
+    assert not cr.ancorado(cr.numeros(citado)[0][1], dados)
+
+
+def test_escala_por_extenso_entra_no_numero():
     assert [t for t, _ in cr.numeros("6,2 milhões e 2 millions")] == ["6,2 milhões", "2 millions"]
+
+
+@pytest.mark.parametrize("texto,valor", [
+    ("5 milho", 5.0), ("2 bitcoins", 2.0), ("3 trigo", 3.0), ("5 km", 5.0),
+])
+def test_escala_so_entra_como_palavra_inteira(texto, valor):
+    (_, v), = cr.numeros(texto)
+    assert {x for x, _ in v} == {valor}
 
 
 def test_numeros_ignora_numeracao_de_lista_e_nome_com_digito():
@@ -71,6 +94,39 @@ def test_inteiro_nao_ganha_folga():
 def test_removidos_conta_repeticao():
     assert [t for t, _ in cr.removidos("2027 e 2027", "só 2027")] == ["2027"]
     assert [t for t, _ in cr.removidos("de 2025 para 2027", "em 2025")] == ["2027"]
+
+
+def test_removidos_casa_o_igual_antes_do_arredondado():
+    """Guloso, o "3,1" casava com o "3" que ficou, e o juiz dizia que o apagado era o
+    "3" — trocando ancorado por sem âncora conforme o caso."""
+    assert [t for t, _ in cr.removidos("inflação a 3,1% e alta de 3 pontos",
+                                       "alta de 3 pontos")] == ["3,1"]
+
+
+def test_arredondar_nao_conta_como_apagar():
+    """O 2º passe olha nos dois sentidos: a folga é a do número MENOS preciso, que
+    aqui é o do depois. Sem isto, arredondar virava "apagou dado certo"."""
+    assert cr.removidos("IBOV caiu 1,27% e o dólar subiu 0,36%",
+                        "IBOV caiu 1,3% e o dólar subiu 0,4%") == []
+
+
+def test_medir_para_antes_de_pagar_quando_um_corpus_vem_vazio(tmp_path, monkeypatch):
+    """Corpus vazio numa seção que não é a primeira: as anteriores já teriam sido
+    pagas e nada gravado. A checagem vem antes de qualquer chamada."""
+    from backend.services import integrity, report_engine
+
+    def _nao_chame(*a, **k):
+        raise AssertionError("pagou antes de checar o corpus")
+
+    vazio = tmp_path / "noticias.json"
+    vazio.write_text("[]", encoding="utf-8")
+    monkeypatch.setattr(report_engine, "_render", _nao_chame)
+    monkeypatch.setattr(cr, "Anthropic", _nao_chame)
+    validador, ligado = integrity.validate_and_fix, report_engine._corretor_ligado
+    with pytest.raises(RuntimeError, match="corpus vazio em noticias"):
+        cr.medir(1, False, ["analise", "noticias"], noticias=vazio)
+    assert integrity.validate_and_fix is validador
+    assert report_engine._corretor_ligado is ligado
 
 
 def test_escala_mi():

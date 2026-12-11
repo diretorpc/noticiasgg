@@ -152,15 +152,17 @@ def test_modo_relatorio_com_corpus_vazio_nao_chama_o_haiku():
 
 
 @pytest.mark.unit
-def test_saida_cortada_por_max_tokens_devolve_o_original():
-    """Correção cortada no meio passa no piso de 25% e iria ao usuário pela metade."""
+@pytest.mark.parametrize("motivo", ["max_tokens", "refusal"])
+def test_saida_cortada_devolve_o_original(motivo):
+    """Correção cortada no meio (por limite ou por recusa) passa no piso de 25% e iria
+    ao usuário pela metade."""
     class _Cortado:
         def __init__(self):
             self.messages = self
 
         def create(self, **kwargs):
             r = _Resp("📰 NOTÍCIAS\n1. *Copom mantém Selic* — pela terceira reunião se")
-            r.stop_reason = "max_tokens"
+            r.stop_reason = motivo
             return r
 
     original = "📰 NOTÍCIAS\n1. *Copom mantém Selic* — pela terceira reunião seguida (Valor)"

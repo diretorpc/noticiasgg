@@ -312,11 +312,12 @@ def validate_and_fix(report: str, data: dict, client: Anthropic,
                 "content": f"{rotulo}:\n{report}\n\nCORPUS disponível:\n{fact_corpus}",
             }],
         )
-        if getattr(resp, "stop_reason", None) == "max_tokens":
+        motivo = getattr(resp, "stop_reason", None)
+        if motivo in ("max_tokens", "refusal"):
             # Texto cortado no meio passa no piso de tamanho e iria ao WhatsApp pela
             # metade — pior que o original sem correção (achado 3 do Apolo, 11/12).
-            logger.info("validador cortado por max_tokens: devolvendo o original de %d chars",
-                        len(report))
+            logger.info("validador parou por %s: devolvendo o original de %d chars",
+                        motivo, len(report))
             return report
         for block in resp.content:
             if not hasattr(block, "text"):

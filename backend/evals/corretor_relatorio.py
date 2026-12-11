@@ -51,8 +51,8 @@ _ESCALA = {
     "bi": 1e9, "bilhão": 1e9, "bilhões": 1e9, "billion": 1e9, "billions": 1e9, "bn": 1e9,
     "tri": 1e12, "trilhão": 1e12, "trilhões": 1e12, "trillion": 1e12, "trillions": 1e12,
 }
-# Dígito colado em letra é nome, não número: "G7", "G20", "3T25". A escala mais longa
-# vem primeiro na alternativa, senão "milhões" parava em "mil".
+# Dígito colado em letra é nome, não número: "G7", "G20", "3T25". O `\b` depois da
+# escala exige a palavra inteira: "5 milho", "2 bitcoins" e "5 km" ficam só o número.
 _NUM = re.compile(r"(?<![^\W\d_])(\d+(?:[.,]\d+)*)(?:\s*("
                   + "|".join(sorted(_ESCALA, key=len, reverse=True)) + r")\b)?",
                   re.IGNORECASE)
@@ -82,14 +82,16 @@ def numeros(texto: str) -> list[tuple[str, set[tuple[float, float]]]]:
     return [(m.group(0), leituras(m.group(1), m.group(2))) for m in _NUM.finditer(texto)]
 
 
-def _bate(a: set[tuple[float, float]], b: set[tuple[float, float]]) -> bool:
-    """Mesmo número, com o arredondamento que a escrita permite:
-    - dentro da meia unidade da casa escrita do lado menos preciso ("1,3%" é o 1.27;
-      "0,4%" é o 0.36; "64 mil" é o 64.400). "2027" não é o "2026": meia unidade é 0,5;
+def _bate(citado: set[tuple[float, float]], dado: set[tuple[float, float]]) -> bool:
+    """O CITADO é o dado, com o arredondamento que a escrita DELE permite:
+    - dentro da meia unidade da última casa escrita no citado ("1,3%" é o 1.27; "0,4%"
+      é o 0.36; "64 mil" é o 64.400). "2027" não é o "2026": meia unidade é 0,5. A folga
+      é só a do citado: com a do dado, um "2" solto no corpus (±0,5) ancorava "2,3%"
+      inventado, e "2 thousand" (±500) ancorava "2027";
     - 0,5% quando um lado é decimal ("168.277 pts" é o 168.277,55, truncado)."""
-    for x, fx in a:
-        for y, fy in b:
-            if abs(x - y) <= max(fx, fy) * (1 + 1e-9):
+    for x, fx in citado:
+        for y, _ in dado:
+            if abs(x - y) <= fx * (1 + 1e-9):
                 return True
             if (x != int(x) or y != int(y)) and abs(x - y) <= abs(y) * 0.005:
                 return True
@@ -103,17 +105,26 @@ def ancorado(valores: set[tuple[float, float]],
     return any(_bate(valores, d) for d in valores_dos_dados)
 
 
+def _igual(a: set[tuple[float, float]], b: set[tuple[float, float]]) -> bool:
+    return any(x == y for x, _ in a for y, _ in b)
+
+
 def removidos(antes: str, depois: str) -> list[tuple[str, set[tuple[float, float]]]]:
     """Números do ANTES sem par no DEPOIS, contando repetição: dois "2027" no antes e
-    um no depois é um removido."""
+    um no depois é um removido. Casa primeiro o IGUAL e só depois o arredondado: num
+    passe só, apagar o "3,1%" de um texto que também tem "3 pontos" fazia o juiz
+    apontar o "3" como o apagado."""
     fica = [v for _, v in numeros(depois)]
-    tirados = []
-    for t, v in numeros(antes):
-        par = next((i for i, f in enumerate(fica) if _bate(v, f) or _bate(f, v)), None)
-        if par is None:
-            tirados.append((t, v))
-        else:
-            fica.pop(par)
+    tirados = numeros(antes)
+    for casa in (_igual, lambda v, f: _bate(v, f) or _bate(f, v)):
+        sem_par = []
+        for t, v in tirados:
+            par = next((i for i, f in enumerate(fica) if casa(v, f)), None)
+            if par is None:
+                sem_par.append((t, v))
+            else:
+                fica.pop(par)
+        tirados = sem_par
     return tirados
 
 
@@ -159,6 +170,16 @@ class _Gravador:
 
 def medir(rodadas: int, producao: bool, secoes: list[str], fixture: Path = _FIXTURE,
           noticias: Path | None = None, verdades: list[str] | None = None) -> list[dict]:
+    ctxs = _contextos(_dados(producao, fixture, noticias))
+    corpora = {}
+    for secao in secoes:
+        corpora[secao] = integrity.build_fact_corpus(
+            ctxs[secao]["data"], teto_corpus=integrity._TETO_CORPUS_RELATORIO)
+        if not corpora[secao].strip():
+            # Corpus vazio: o corretor devolve o texto sem chamar o Haiku, e a rodada
+            # pareceria "limpa" sem ter medido nada (feed vazio, por ex.). Checa TODAS as
+            # seções antes de pagar a primeira.
+            raise RuntimeError(f"corpus vazio em {secao}: a medição não mediria nada")
     client = Anthropic(api_key=os.environ["ANTHROPIC_API_KEY"],
                        timeout=report_engine._ANTHROPIC_TIMEOUT, max_retries=1)
     real = integrity.validate_and_fix
@@ -166,20 +187,14 @@ def medir(rodadas: int, producao: bool, secoes: list[str], fixture: Path = _FIXT
     ligado_real = report_engine._corretor_ligado
     integrity.validate_and_fix = gravador
     report_engine._corretor_ligado = lambda: True
-    ctxs = _contextos(_dados(producao, fixture, noticias))
     linhas = []
     try:
         for secao in secoes:
             ctx = ctxs[secao]
-            corpus = integrity.build_fact_corpus(
-                ctx["data"], teto_corpus=integrity._TETO_CORPUS_RELATORIO)
+            corpus = corpora[secao]
             # Âncora contra o CORPUS (o que o corretor viu), não o ctx inteiro: no ctx
             # entram url e `publicado_em`, e os anos das datas viravam "âncora".
             nos_dados = [v for _, v in numeros(corpus)]
-            if not corpus.strip():
-                # Corpus vazio: o corretor devolve o texto sem chamar o Haiku, e a
-                # rodada pareceria "limpa" sem ter medido nada (feed vazio, por ex.).
-                raise RuntimeError(f"corpus vazio em {secao}: a medição não mediria nada")
             for i in range(rodadas):
                 gravador.ultimo = None
                 report_engine._render(secao, ctx, client, report_prompts.DEFAULTS[secao])
