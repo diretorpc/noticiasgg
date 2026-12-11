@@ -1271,12 +1271,29 @@ python -c "from backend.collectors import news; print(news.source_health())"
       futuros e quatro estados. Latência 16 s — sem regressão. Ressalva honesta: "o corretor
       rodou" é INFERIDO (números ricos + tempo compatível), não observado; o que está provado
       é a ausência do dano, que era o risco. Detalhe na seção de 31/08.
-- [ ] 🔴 **Alarme fora do WhatsApp.** Em 04/09 o bot ficou mudo ~35 h e nenhum aviso chegou:
+- [x] ~~**Alarme fora do WhatsApp.**~~ — **RESOLVIDO em 11/12 pelo UptimeRobot** (abaixo); o
+      alarme do GitHub ficou de reserva. Em 04/09 o bot ficou mudo ~35 h e nenhum aviso chegou:
       o boletim de saúde e o `notify_admin` viajam pelo canal que caiu. **Aconteceu de novo
       19–24/11: ~5 dias mudo**; na amostra de 24/11 20:35 UTC o `/api/health` dava HTTP 200
       com `evolution: warn` (só essa amostra foi medida).
-      **Na master desde 24/11 22:03 UTC** (PR #47, merge `6f581a8`): GitHub Actions de hora
-      em hora (`.github/workflows/alarme-whatsapp.yml` + `backend/tools/vigia_externo.py`).
+      **ALARME PRINCIPAL (11/12/2026): UptimeRobot**, conta do Matheus, monitor
+      `804992192` "noticiasgg - WhatsApp do robo". Tipo **Keyword** em
+      `https://noticiasgg.vercel.app/api/health`, palavra `"estado":"open"` (maiúsc./minúsc.
+      exatas), **incidente quando a palavra NÃO existe**, a cada 5 min, aviso por e-mail.
+      Mesma regra do vigia do GitHub, numa linha: backend fora, resposta ilegível ou sessão
+      `!= open` → a palavra some → e-mail. Não depende do GitHub nem da regra dos 60 dias.
+      - **Provado em 11/12:** palavra trocada para `"estado":"TESTE"` → e-mail "Monitor is DOWN
+        … Keyword Does Not Exist" (12:20 UTC) **chegou ao Matheus**; palavra devolvida.
+      - **Por que o monitor antigo não avisou de nada:** já existia o `803128794`, tipo
+        **HTTP/S** no mesmo endereço, e ficou "Up" 28 dias seguidos — atravessou os 5 dias
+        mudos. HTTP/S só confere se respondeu (o health responde 200 com WhatsApp caído) e
+        nem lia o corpo (~60 ms contra ~500 ms do Keyword). **Pausado** em 11/12, não apagado.
+        O tipo de monitor não se troca na edição: tem que criar outro.
+      - ⚠️ Plano grátis **não tem atraso de aviso**: um restart de ~1 min da Evolution que
+        caia na hora da conferência gera um e-mail à toa. SMS/voz desmarcados (telefone não
+        verificado no UptimeRobot). Termos: plano grátis vale para uso comercial (seção 3).
+      **Reserva desde 24/11 22:03 UTC** (PR #47, merge `6f581a8`): GitHub Actions "de hora
+      em hora" (`.github/workflows/alarme-whatsapp.yml` + `backend/tools/vigia_externo.py`).
       Regra: toca só se backend fora/ilegível ou `checks.evolution.estado != "open"`, depois
       de 3 tentativas. **NÃO** usar `status != ok`: o geral vira `warn` por qualquer soluço
       do Supabase e treinaria o dono a ignorar o e-mail. Situação, uma por vez:
@@ -1286,18 +1303,15 @@ python -c "from backend.collectors import news; print(news.source_health())"
          segredo `ANTHROPIC_API_KEY` do GitHub inválido) é falta de atenção, não de entrega.
          ⚠️ E-mail de rodada **agendada** vai para quem editou a linha `cron:` por último —
          hoje `diretorpc` (autor de `1f386ef`). Outra conta mexer nela = e-mail muda de dono.
-      2. [ ] 🔴 **O relógio ainda não rodou o alarme nenhuma vez sozinho.** Em 25/11 00:34 UTC,
-         três horários `:23` tinham passado desde o merge e **zero** rodadas `schedule`. E-mail
-         provado ≠ vigia de hora em hora provado. O agendador do GitHub atrasa aqui: o cron do
-         eval (09:00 UTC) saiu com horas de atraso em set/out/nov. Medir os dois:
-         `gh run list --workflow alarme-whatsapp.yml --event schedule --limit 5`
-         `gh run list --workflow hallucination-eval.yml --event schedule --limit 4 --json createdAt`
-         Se seguir em zero por ~1 dia, trocar o relógio (serviço de monitoramento externo
-         batendo em `/api/health`) em vez de insistir no cron do GitHub.
-      3. **Vigia do vigia:** o GitHub desliga cron de repo público após 60 dias sem commit;
-         o maior intervalo medido aqui foi 59,3 dias (11/09 → 09/11). Saída simples:
-         healthchecks.io (grátis) recebendo ping a cada rodada e avisando quando parar.
-      4. **Pontos cegos** (robô mudo com vigia verde): sessão `open` sem entrega (14–16/07),
+      2. [x] ~~O relógio do GitHub roda de hora em hora?~~ — **NÃO.** De 25/11 a 11/12 rodou
+         de 1 a 3 vezes por dia (nunca 24), maior buraco de 26 h, todas verdes. Foi isso que
+         levou ao UptimeRobot. Medir de novo (conta e maior intervalo):
+         `gh run list --workflow alarme-whatsapp.yml --event schedule --limit 400 --json createdAt`
+      3. [x] ~~**Vigia do vigia**~~ — dispensado: o alarme principal agora é o UptimeRobot, que
+         não depende do GitHub. O cron do GitHub ainda **desliga calado após 60 dias sem
+         commit** (maior intervalo medido aqui: 59,3 dias, 11/09 → 09/11) — perde só a reserva.
+      4. [ ] 🟡 **Pontos cegos — SEGUEM ABERTOS e valem também para o UptimeRobot** (robô mudo
+         com alarme verde): sessão `open` sem entrega (14–16/07),
          crons da Vercel parados, webhook de entrada quebrado. `broadcasts.enviados_24h`
          pegaria só o cron de alertas de notícia (`/api/check-alerts`) parado — relatório,
          investing e os outros crons não gravam título em `sent_news`; e não pega "sessão
