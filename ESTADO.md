@@ -1422,6 +1422,9 @@ python -c "from backend.collectors import news; print(news.source_health())"
       dele tem só 3 seções de texto por semana (6 pares em 2 semanas, pouco para decidir);
       o do G.Mouro, ~33. Medir de novo (só leitura): `schedules.get_for_phone(<telefone>)`
       contando `noticias`/`analise`/`politica`.
+      ✅ **012 APLICADA em produção 11/12** via `supabase db query --linked -f` (link em
+      pasta de rascunho, nada no repo). Conferido: RLS ligada, 0 policies, as 10 colunas, e
+      o caminho do backend (`/corretor_sombra?select=id&limit=1`) responde 200.
       Ordem: aplicar a 012 → merge → gravar a chave → conferir que chegam linhas
       (`select count(*), max(criado_em) from corretor_sombra`; 0 = conferir a grafia do
       telefone e procurar `corretor_sombra write failed` no log da Vercel).
