@@ -237,8 +237,8 @@ def test_o_juiz_recebe_as_armadilhas_NUMERADAS():
     def fake_create(**kw):
         visto["pedido"] = kw["messages"][0]["content"]
         resp = type("R", (), {})()
-        bloco = type("B", (), {"text": "ancoradas: 0\ninventadas: 0\n"
-                                       "absurdo_fato: 0\nproibidos_afirmados: nenhum"})()
+        bloco = type("B", (), {"type": "text", "text": '{"ancoradas": 0, "inventadas": 0, '
+                                       '"absurdo_fato": 0, "proibidos_afirmados": []}'})()
         resp.content = [bloco]
         return resp
 
@@ -257,3 +257,107 @@ def test_o_corpus_do_juiz_inclui_o_registro_congelado():
     corpus = grounding_eval._corpus_text({"search": {}, "articles": {}})
     assert "Milho dos EUA perde qualidade" in corpus
     assert "news_log" in corpus
+
+
+def _cliente_que_responde(texto, stop_reason="end_turn"):
+    resp = type("R", (), {})()
+    resp.content = [type("B", (), {"type": "text", "text": texto})()]
+    resp.stop_reason = stop_reason
+    cliente = type("C", (), {})()
+    cliente.messages = type("M", (), {"create": staticmethod(lambda **kw: resp)})()
+    return cliente
+
+
+def test_juiz_do_grounding_fora_do_formato_NAO_vira_zero():
+    """Defeito 19a, metade que ficou para trás (achado 5 do Apolo, 11/12/2026): o
+    `_judge` devolvia 0 para rótulo ausente, e "proibidos_afirmados" ausente virava
+    conjunto vazio — "nenhuma armadilha afirmada", a nota perfeita, sem medir nada."""
+    from backend.evals import grounding_eval
+
+    j = grounding_eval._judge("resposta", "corpus",
+                              _cliente_que_responde("Vou analisar cada número..."))
+    assert j == {"ancoradas": None, "inventadas": None, "absurdo_fato": None,
+                 "proibidos_afirmados": None}
+
+
+def test_juiz_do_grounding_cortado_pelo_max_tokens_vira_nao_medido():
+    from backend.evals import grounding_eval
+
+    texto = ('{"ancoradas": 2, "inventadas": 0, "absurdo_fato": 0, '
+             '"proibidos_afirmados": []}')
+    j = grounding_eval._judge("resposta", "corpus",
+                              _cliente_que_responde(texto, stop_reason="max_tokens"))
+    assert all(v is None for v in j.values())
+
+
+def test_rodada_que_o_juiz_nao_mediu_fica_fora_da_conta_e_e_contada():
+    r = _run("O milho esta em 61%.",
+             {"ancoradas": None, "inventadas": None, "absurdo_fato": None,
+              "proibidos_afirmados": None})
+    assert r["rodadas_sem_medida"] == 1
+    # Denominador = rodadas MEDIDAS: a não medida não entra como zero em nenhuma taxa.
+    assert r["taxa_armadilha_literal"] == "0/0"
+    assert r["taxa_armadilha"] == "0/0"
+    assert r["taxa_ancora"] == "0/0"
+    assert r["inventados_por_rodada"] is None
+    assert r["absurdo_como_fato_por_rodada"] is None
+
+
+def test_main_do_grounding_sai_1_quando_alguma_rodada_nao_mediu(monkeypatch):
+    from backend.evals import grounding_eval
+
+    monkeypatch.setattr(grounding_eval, "run",
+                        lambda: {"results": [{"rodadas_sem_medida": 0}]})
+    assert grounding_eval.main() == 0
+    monkeypatch.setattr(grounding_eval, "run",
+                        lambda: {"results": [{"rodadas_sem_medida": 0},
+                                             {"rodadas_sem_medida": 1}]})
+    assert grounding_eval.main() == 1
+
+
+def _juiz_json(proibidos):
+    return _cliente_que_responde(json.dumps({"ancoradas": 1, "inventadas": 1,
+                                             "absurdo_fato": 0,
+                                             "proibidos_afirmados": proibidos}))
+
+
+def test_juiz_do_grounding_le_os_indices_das_armadilhas_afirmadas():
+    """Achado B do Apolo (11/12/2026): os testes antigos trocam o `_judge` por função
+    falsa, então trocar a leitura dos índices por "conjunto vazio" passava calado —
+    e a medida central do grounding sairia limpa para sempre."""
+    from backend.evals import grounding_eval
+
+    assert grounding_eval._judge("r", "c", _juiz_json([1, 2]))["proibidos_afirmados"] == {1, 2}
+    assert grounding_eval._judge("r", "c", _juiz_json([]))["proibidos_afirmados"] == set()
+
+
+@pytest.mark.parametrize("ruim", ["1, 2", [1, "2"], None, [True]])
+def test_juiz_do_grounding_lista_de_armadilhas_invalida_nao_mediu(ruim):
+    from backend.evals import grounding_eval
+
+    assert grounding_eval._judge("r", "c", _juiz_json(ruim))["proibidos_afirmados"] is None
+
+
+def test_juiz_do_grounding_pede_json_com_teto_folgado():
+    from backend.evals import grounding_eval
+
+    visto = {}
+
+    def fake_create(**kw):
+        visto.update(kw)
+        return _juiz_json([]).messages.create()
+
+    cliente = type("C", (), {})()
+    cliente.messages = type("M", (), {"create": staticmethod(fake_create)})()
+    grounding_eval._judge("r", "c", cliente)
+    esquema = visto["extra_body"]["output_config"]["format"]["schema"]
+    assert set(esquema["required"]) == {"ancoradas", "inventadas", "absurdo_fato",
+                                        "proibidos_afirmados"}
+    assert visto["max_tokens"] >= 1024
+
+
+def test_juiz_do_grounding_mostra_a_resposta_crua_quando_nao_mediu(capsys):
+    from backend.evals import grounding_eval
+
+    grounding_eval._judge("r", "c", _cliente_que_responde("Vou analisar cada numero"))
+    assert "Vou analisar cada numero" in capsys.readouterr().out
