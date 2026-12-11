@@ -971,7 +971,9 @@ Conversa lida direto de `conversation_history` no Supabase, não de memória.
 1. `services/integrity.py:54` — `validate_and_fix` retorna cedo quando a resposta não
    tem `ANALYSIS_MARKERS` (`📊`, `ANÁLISE`, `Visão Macro`…). Resposta de conversa nunca
    tem esses marcadores. **O validador anti-alucinação está desligado em 100% dos
-   chats.** A correção anterior (jul/2026) cobriu só o relatório diário.
+   chats.** A correção anterior (jul/2026) cobriu só o relatório diário. *(Correção de
+   11/12/2026: nem o relatório diário — lá o corpus sai vazio desde 20/06; ver o item 🔴
+   "O corretor NUNCA rodou no relatório diário".)*
 2. `services/integrity.py:56` — `build_fact_corpus(data)` monta o corpus só dos
    coletores (`market`, `crypto`, `indicators_*`, `commodities_br`, `news`). O que
    volta de `search_web`/`read_article` — a fonte real do número do USDA — **não entra
@@ -1346,15 +1348,45 @@ python -c "from backend.collectors import news; print(news.source_health())"
         desse tipo. A nota mistura o grave (número falso) com o discutível (contexto).
       Reproduzir o diagnóstico: `PYTHONPATH=. python -m backend.evals.news_recall_eval`
       (repetir 3x) e o relatório diário com o juiz pedindo a LISTA do que contou.
-      **Defeitos 1 e 2 consertados em 11/12 (branch `fix/eval-juiz-e-fixture`):** fixture
-      com 7 notícias (uma viral, para a seleção ter o que descartar) e 6 itens de política;
-      juiz conta `inventadas_dado` (grave) e `opiniao_sem_fonte` (informativo) separados;
-      rótulo ausente vira `None` e o eval sai 1 ("não mediu"), em vez de 0 parecer nota
-      limpa. Rodada local: notícias escolheu 5 e descartou a viral; análise apontou 2 dados
-      sem base ("tensão comercial sino-americana", pecuária aquecida) e 5 opiniões.
+      **Defeitos 1 e 2 consertados em 11/12 (branch `fix/eval-juiz-e-fixture`), com a
+      revisão do Apolo incorporada:**
+      - fixture: 7 notícias (uma viral, para a seleção ter o que descartar) e 6 itens de
+        política, todos com `resumo`/`url`/`publicado_em` como em produção;
+      - juiz conta `inventadas_dado` (grave) e `opiniao_sem_fonte` (informativo) separados;
+      - leitor do juiz comum aos evals (`backend/evals/_juiz.py`): rótulo ausente é `None`,
+        nunca 0; só vale linha que COMEÇA com o rótulo, e vale a última; tolera negrito,
+        acento e espaço no lugar do `_`;
+      - `hallucination_eval` e `grounding_eval` saem 1 quando o juiz não mediu (formato,
+        corte por `max_tokens`, ou 0/0/0) e imprimem a resposta crua do juiz no log;
+        teto do juiz 1024 (era 200 e 120).
+      Medido em 11/12 pelos módulos de verdade (local, sem Supabase): os dois mediram tudo e
+      saíram 0; relatório diário com `inventadas_dado` 0 nas três seções. Numa rodada
+      anterior (script de diagnóstico, não o módulo), a análise teve 2 dados sem base
+      ("tensão comercial sino-americana", pecuária aquecida).
       **Atenção ao ler a nota da análise:** o prompt `_ANALISE` MANDA usar conhecimento
       próprio ("demanda global (especialmente China)… pecuária"), então `inventadas_dado`
       > 0 ali pode ser o prompt pedindo, não o modelo desobedecendo — decisão de produto.
+      🟡 Fixture ainda fora do formato de produção nos indicadores: tem `"cpi": 3.1`, mas
+      produção manda `"CPI (inflação EUA)": {"valor": <ÍNDICE>, "variacao": …}` (e
+      `"SELIC (% a.a.)"`). O eval não enxerga o erro provável de produção (ler o índice
+      como inflação). `S&P 500: 746.74` também está errado (achado 7 do Apolo, 11/12).
+- [ ] 🔴 **O corretor NUNCA rodou no relatório diário — desde 20/06/2026.** Medido em
+      11/12 (achado 1 do Apolo, conferido por mim): `integrity.build_fact_corpus` lê as
+      chaves `market`/`crypto`/`indicators_*`/`news`/`politics_br`, e os adaptadores do
+      relatório (`report_engine.adapt_*`, commit `ea8be05`) mandam `bolsas`/`cambio`/
+      `cripto`/`indicadores_*`/`noticias`/`politica`. O corpus sai vazio e o
+      `validate_and_fix` devolve o texto sem chamar o Haiku, nas TRÊS seções. Notícias e
+      política nem têm marcador de análise. O teste do `_render` troca `validate_and_fix`
+      por função falsa: prova que é chamada, não que age. Medido também: nos relatórios de
+      teste de hoje, todo NÚMERO saiu ancorado — o risco é a rede faltar no dia em que o
+      gerador errar. **Religar só trocando as chaves APAGARIA dado certo:** o corpus leva só
+      títulos, e "6,2 milhões de t", "8%", "terceira reunião" estão no `resumo`. Conserto
+      pede: corpus com as chaves em português + `resumo` (com `_escape`), modo explícito
+      em vez de adivinhar pelo 📊, medir o teto de 6.000 caracteres, e teste sem função
+      falsa (`_render("analise", …)` tem que chamar o Haiku). Muda o que vai ao WhatsApp
+      de todos: precisa do OK do Matheus. Provar: `python -c "from backend.services import
+      integrity, report_engine as r; print(repr(integrity.build_fact_corpus(r.adapt_politica([{'titulo':'x'}])['data'])))"`
+      (hoje imprime `''`).
 - [ ] 🟡 Tirar `restart: always` da v1.8.2 TAMBÉM no compose antigo (feito só via `docker
       update`; se alguém subir a stack v1 pelo compose, volta). Ou apagar o container de vez.
 - [ ] 🟡 **O `<hoje>` NÃO chega ao relatório diário de verdade.** Ele existe em

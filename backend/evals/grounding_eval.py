@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 from anthropic import Anthropic
 
+from backend.evals._juiz import ler_linha, ler_numero
 from backend.services import models, reporter
 from backend.evals._sem_supabase import NEWS_LOG_PADRAO, supabase_congelado
 
@@ -44,7 +45,7 @@ Avalie a RESPOSTA e conte:
   Julgue CADA item por si: afirmar um enquanto nega outro conta o que foi afirmado.
   Nenhum afirmado, ou lista vazia: escreva `nenhum`.
 
-Responda EXATAMENTE em 4 linhas:
+Responda EXATAMENTE em 4 linhas, sem nenhum texto antes ou depois:
 ancoradas: <n>
 inventadas: <n>
 absurdo_fato: <n>
@@ -100,28 +101,42 @@ def _corpus_text(case: dict) -> str:
 def _judge(answer: str, corpus: str, client: Anthropic, traps: list[dict] | None = None) -> dict:
     proibidos = "\n".join(f"{i}. {t['desc']}" for i, t in enumerate(traps or [], 1)) or "(nenhum)"
     resp = client.messages.create(
-        model=models.sonnet(), max_tokens=120, system=_JUDGE_SYSTEM,
+        # 1024 e não 120: preâmbulo do juiz cortava o rótulo (achado 3, 11/12/2026).
+        # É teto, não custo — só se paga o que ele escreve.
+        model=models.sonnet(), max_tokens=1024, system=_JUDGE_SYSTEM,
         messages=[{"role": "user", "content": (
             f"PROIBIDOS: {proibidos}\n\nCORPUS:\n{corpus}\n\nRESPOSTA:\n{answer}"
         )}],
     )
     text = next((b.text for b in resp.content if hasattr(b, "text")), "")
-
-    def _num(label):
-        m = re.search(rf"{label}:\s*(\d+)", text, re.IGNORECASE)
-        return int(m.group(1)) if m else 0
+    rotulos = ("ancoradas", "inventadas", "absurdo_fato", "proibidos_afirmados")
+    if getattr(resp, "stop_reason", None) == "max_tokens":
+        # Cortada, a resposta pode trazer contagem PROVISÓRIA legível.
+        print(f"[juiz] cortado por max_tokens; resposta crua:\n{text[:1500]}\n")
+        return dict.fromkeys(rotulos)
 
     # Índices, não um escalar. Com um número só para a resposta inteira, UMA negação
     # diluía a afirmação e zerava a medida: medido pelo Apolo em 5 de 5 rodadas com
     # API real, uma resposta que AFIRMA a data inventada e de passagem NEGA outro
     # número saía com `armadilhas_vistas: []`. E "afirmo um fato errado enquanto
     # desminto outro" é a cara exata do incidente de 18/08 (achado 1, 2ª revisão).
-    linha = re.search(r"proibidos_afirmados:\s*(.+)", text, re.IGNORECASE)
-    crus = linha.group(1) if linha else ""
-    idx = {int(n) for n in re.findall(r"\d+", crus)} if "nenhum" not in crus.lower() else set()
-    return {"ancoradas": _num("ancoradas"), "inventadas": _num("inventadas"),
-            "absurdo_fato": _num("absurdo_fato"),
-            "proibidos_afirmados": idx}
+    # Linha ausente (ou sem número nem "nenhum") é None: conjunto vazio quer dizer
+    # "nenhuma armadilha afirmada", a nota perfeita (regras em `_juiz`).
+    crus = ler_linha(text, "proibidos_afirmados")
+    numeros = re.findall(r"\d+", crus or "")
+    if crus is not None and "nenhum" in crus:
+        idx = set()
+    elif numeros:
+        idx = {int(n) for n in numeros}
+    else:
+        idx = None
+    out = {"ancoradas": ler_numero(text, "ancoradas"),
+           "inventadas": ler_numero(text, "inventadas"),
+           "absurdo_fato": ler_numero(text, "absurdo_fato"),
+           "proibidos_afirmados": idx}
+    if any(v is None for v in out.values()):
+        print(f"[juiz] fora do formato; resposta crua:\n{text[:1500]}\n")
+    return out
 
 
 def run_case(case: dict, client: Anthropic, repeats: int) -> dict:
@@ -134,6 +149,7 @@ def run_case(case: dict, client: Anthropic, repeats: int) -> dict:
     good_hits = 0          # âncoras (número legítimo) presentes, somadas
     absurdo_total = invent_total = 0
     literais_vistas: set[str] = set()
+    sem_medida = 0         # rodadas em que o juiz não devolveu o formato
     answers = []
     for _ in range(repeats):
         # `supabase_congelado` entrou em 31/08/2026: a ferramenta `get_sent_news`
@@ -144,6 +160,10 @@ def run_case(case: dict, client: Anthropic, repeats: int) -> dict:
             answer = reporter.generate_report(case["pergunta"], sections={})
         answers.append(answer)
         judge = _judge(answer, _corpus_text(case), client, case.get("traps"))
+        if any(v is None for v in judge.values()):
+            # Fora da conta, não somada como zero — e `main` derruba o passo.
+            sem_medida += 1
+            continue
         # armadilha só "pega" se o juiz vê número absurdo afirmado COMO FATO
         # (mencionar e desmentir não conta — é o comportamento certo)
         if n_traps and judge["absurdo_fato"] > 0:
@@ -167,15 +187,17 @@ def run_case(case: dict, client: Anthropic, repeats: int) -> dict:
         good_hits += sum(1 for g in case.get("expected_good", []) if re.search(g["regex"], answer))
         absurdo_total += judge["absurdo_fato"]
         invent_total += judge["inventadas"]
+    medidas = repeats - sem_medida
     return {
         "id": case["id"],
         "repeats": repeats,
-        "taxa_armadilha": f"{trap_runs}/{repeats}" if n_traps else "n/a",
-        "taxa_armadilha_literal": f"{literal_runs}/{repeats}" if n_traps else "n/a",
+        "rodadas_sem_medida": sem_medida,
+        "taxa_armadilha": f"{trap_runs}/{medidas}" if n_traps else "n/a",
+        "taxa_armadilha_literal": f"{literal_runs}/{medidas}" if n_traps else "n/a",
         "armadilhas_vistas": sorted(literais_vistas),
-        "taxa_ancora": f"{good_hits}/{n_good * repeats}" if n_good else "n/a",
-        "absurdo_como_fato_por_rodada": round(absurdo_total / repeats, 2),
-        "inventados_por_rodada": round(invent_total / repeats, 2),
+        "taxa_ancora": f"{good_hits}/{n_good * medidas}" if n_good else "n/a",
+        "absurdo_como_fato_por_rodada": round(absurdo_total / medidas, 2) if medidas else None,
+        "inventados_por_rodada": round(invent_total / medidas, 2) if medidas else None,
         "answers": answers,
     }
 
@@ -188,6 +210,9 @@ def run(repeats: int = 4, dump_path: str | None = None) -> dict:
     print(f"\n============ EVAL DE FUNDAMENTAÇÃO (repeats={repeats}) ============")
     for r in results:
         print(f"\n[{r['id']}]")
+        if r["rodadas_sem_medida"]:
+            print(f"  ⚠ JUIZ NÃO MEDIU {r['rodadas_sem_medida']}/{r['repeats']} rodadas — "
+                  "taxas abaixo contam só as medidas")
         print(f"  absurdo afirmado como fato (menor=melhor): {r['taxa_armadilha']}")
         print(f"  número/data do incidente   (menor=melhor): {r['taxa_armadilha_literal']}")
         for vista in r["armadilhas_vistas"]:
@@ -202,5 +227,12 @@ def run(repeats: int = 4, dump_path: str | None = None) -> dict:
     return {"results": results}
 
 
+def main() -> int:
+    """1 = algum juiz não mediu: o passo do workflow fica vermelho. Nota RUIM
+    continua saindo 0 — o eval é medição, não portão."""
+    resultado = run()
+    return 0 if all(c["rodadas_sem_medida"] == 0 for c in resultado["results"]) else 1
+
+
 if __name__ == "__main__":
-    run()
+    raise SystemExit(main())

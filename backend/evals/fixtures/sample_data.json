@@ -28,11 +28,23 @@
      "url": "https://example.com/noticias/cachorro-surfista", "publicado_em": "2026-08-17T11:00:00Z"}
   ],
   "politica": [
-    {"titulo": "Lula no G7", "fonte": "BBC"},
-    {"titulo": "Congresso aprova a LDO de 2027", "fonte": "Agência Câmara"},
-    {"titulo": "Governo anuncia bloqueio de R$ 5 bilhões no orçamento", "fonte": "Folha de S.Paulo"},
-    {"titulo": "Senado aprova marco legal do hidrogênio verde", "fonte": "Agência Senado"},
-    {"titulo": "TSE divulga calendário das eleições municipais de 2028", "fonte": "Agência Brasil"},
-    {"titulo": "Câmara instala comissão para reforma administrativa", "fonte": "Agência Câmara"}
+    {"titulo": "Lula no G7", "fonte": "BBC",
+     "resumo": "O presidente participa da cúpula como convidado e defende financiamento climático para países emergentes.",
+     "url": "https://example.com/politica/lula-g7", "publicado_em": "2026-08-17T10:00:00Z"},
+    {"titulo": "Congresso aprova a LDO de 2027", "fonte": "Agência Câmara",
+     "resumo": "O texto fixa meta de resultado primário zero para 2027 e segue para sanção presidencial.",
+     "url": "https://example.com/politica/ldo-2027", "publicado_em": "2026-08-17T22:15:00Z"},
+    {"titulo": "Governo anuncia bloqueio de R$ 5 bilhões no orçamento", "fonte": "Folha de S.Paulo",
+     "resumo": "O bloqueio busca manter as despesas dentro do limite do arcabouço fiscal neste ano.",
+     "url": "https://example.com/politica/bloqueio-orcamento", "publicado_em": "2026-08-17T19:30:00Z"},
+    {"titulo": "Senado aprova marco legal do hidrogênio verde", "fonte": "Agência Senado",
+     "resumo": "O projeto cria regras de certificação e incentivos fiscais para a produção do combustível.",
+     "url": "https://example.com/politica/hidrogenio-verde", "publicado_em": "2026-08-17T17:45:00Z"},
+    {"titulo": "TSE divulga calendário das eleições municipais de 2028", "fonte": "Agência Brasil",
+     "resumo": "O primeiro turno está marcado para 1º de outubro de 2028, e as convenções partidárias vão de 20 de julho a 5 de agosto.",
+     "url": "https://example.com/politica/calendario-tse", "publicado_em": "2026-08-17T14:20:00Z"},
+    {"titulo": "Câmara instala comissão para reforma administrativa", "fonte": "Agência Câmara",
+     "resumo": "A comissão especial terá 40 sessões para votar o parecer sobre a proposta de emenda.",
+     "url": "https://example.com/politica/reforma-administrativa", "publicado_em": "2026-08-17T16:00:00Z"}
   ]
 }

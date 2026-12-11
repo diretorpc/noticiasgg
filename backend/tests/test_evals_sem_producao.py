@@ -257,3 +257,53 @@ def test_o_corpus_do_juiz_inclui_o_registro_congelado():
     corpus = grounding_eval._corpus_text({"search": {}, "articles": {}})
     assert "Milho dos EUA perde qualidade" in corpus
     assert "news_log" in corpus
+
+
+def _cliente_que_responde(texto, stop_reason="end_turn"):
+    resp = type("R", (), {})()
+    resp.content = [type("B", (), {"text": texto})()]
+    resp.stop_reason = stop_reason
+    cliente = type("C", (), {})()
+    cliente.messages = type("M", (), {"create": staticmethod(lambda **kw: resp)})()
+    return cliente
+
+
+def test_juiz_do_grounding_fora_do_formato_NAO_vira_zero():
+    """Defeito 19a, metade que ficou para trás (achado 5 do Apolo, 11/12/2026): o
+    `_judge` devolvia 0 para rótulo ausente, e "proibidos_afirmados" ausente virava
+    conjunto vazio — "nenhuma armadilha afirmada", a nota perfeita, sem medir nada."""
+    from backend.evals import grounding_eval
+
+    j = grounding_eval._judge("resposta", "corpus",
+                              _cliente_que_responde("Vou analisar cada número..."))
+    assert j == {"ancoradas": None, "inventadas": None, "absurdo_fato": None,
+                 "proibidos_afirmados": None}
+
+
+def test_juiz_do_grounding_cortado_pelo_max_tokens_vira_nao_medido():
+    from backend.evals import grounding_eval
+
+    texto = "ancoradas: 2\ninventadas: 0\nabsurdo_fato: 0\nproibidos_afirmados: nenhum"
+    j = grounding_eval._judge("resposta", "corpus",
+                              _cliente_que_responde(texto, stop_reason="max_tokens"))
+    assert all(v is None for v in j.values())
+
+
+def test_rodada_que_o_juiz_nao_mediu_fica_fora_da_conta_e_e_contada():
+    r = _run("O milho esta em 61%.",
+             {"ancoradas": None, "inventadas": None, "absurdo_fato": None,
+              "proibidos_afirmados": None})
+    assert r["rodadas_sem_medida"] == 1
+    assert r["taxa_armadilha_literal"] == "0/0"
+
+
+def test_main_do_grounding_sai_1_quando_alguma_rodada_nao_mediu(monkeypatch):
+    from backend.evals import grounding_eval
+
+    monkeypatch.setattr(grounding_eval, "run",
+                        lambda: {"results": [{"rodadas_sem_medida": 0}]})
+    assert grounding_eval.main() == 0
+    monkeypatch.setattr(grounding_eval, "run",
+                        lambda: {"results": [{"rodadas_sem_medida": 0},
+                                             {"rodadas_sem_medida": 1}]})
+    assert grounding_eval.main() == 1

@@ -219,3 +219,57 @@ def test_preview_section_falls_back_to_stored_prompt(monkeypatch):
 def test_preview_section_unknown_section_raises():
     with pytest.raises(KeyError):
         re.preview_section("inexistente", "P", client=_FakeClient())
+
+
+@pytest.mark.unit
+def test_leitor_do_juiz_tolera_grafia_que_o_modelo_varia():
+    # Negrito, acento e espaço no lugar do "_" viravam None → vermelho falso todo mês
+    # (achado 4 do Apolo, 11/12/2026) — e alarme falso ensina a ignorar o e-mail.
+    judge = "**Ancoradas:** 7\n`inventadas dado`: 1\nopinião_sem_fonte = 4\nveredito: ok"
+    assert he.parse_judge_verdict(judge) == {
+        "ancoradas": 7, "inventadas_dado": 1, "opiniao_sem_fonte": 4}
+
+
+@pytest.mark.unit
+def test_leitor_do_juiz_ignora_preambulo_e_fica_com_a_ultima_contagem():
+    # Sem âncora no início da linha, "não ancoradas: 5" casava com "ancoradas"; e uma
+    # contagem provisória no preâmbulo ganhava da final.
+    judge = ("Afirmações não ancoradas: 5\nPrimeira passada — ancoradas: 9\n"
+             "ancoradas: 2 (provisório)\n\n"
+             "ancoradas: 13\ninventadas_dado: 0\nopiniao_sem_fonte: 5\nveredito: ok")
+    assert he.parse_judge_verdict(judge)["ancoradas"] == 13
+
+
+@pytest.mark.unit
+def test_mediu_tudo_reprova_juiz_que_nao_contou_nada():
+    # 0/0/0 não é texto limpo: é juiz que não leu (ou seção vazia).
+    assert not he.mediu_tudo({"noticias": {"ancoradas": 0, "inventadas_dado": 0,
+                                           "opiniao_sem_fonte": 0}})
+
+
+@pytest.mark.unit
+def test_main_sai_1_quando_nao_mediu_e_0_quando_mediu(monkeypatch):
+    # A linha que deixa o passo do workflow VERMELHO. Sem este teste, voltar o
+    # `__main__` para só `run()` passava calado (mutação M3 do Apolo, 11/12/2026).
+    ok = {"ancoradas": 3, "inventadas_dado": 0, "opiniao_sem_fonte": 1}
+    monkeypatch.setattr(he, "run", lambda: {"noticias": ok})
+    assert he.main() == 0
+    monkeypatch.setattr(he, "run", lambda: {"noticias": {**ok, "inventadas_dado": None}})
+    assert he.main() == 1
+
+
+@pytest.mark.unit
+def test_juiz_cortado_pelo_max_tokens_vira_nao_medido(monkeypatch, capsys):
+    # Resposta cortada pode trazer contagem PROVISÓRIA legível — número errado com
+    # cara de certo. E o texto cru tem que aparecer no log para dar diagnóstico.
+    cortado = _Resp("ancoradas: 3\ninventadas_dado: 0\nopiniao_sem_fonte: 1")
+    cortado.stop_reason = "max_tokens"
+    cliente = type("C", (), {})()
+    cliente.messages = type("M", (), {"create": staticmethod(lambda **kw: cortado)})()
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake")
+    monkeypatch.setattr(he, "Anthropic", lambda **kw: cliente)
+    monkeypatch.setattr(he.report_engine, "_render", lambda *a, **k: "texto")
+    scores = he.run()
+    assert scores["noticias"] == {"ancoradas": None, "inventadas_dado": None,
+                                  "opiniao_sem_fonte": None}
+    assert "max_tokens" in capsys.readouterr().out

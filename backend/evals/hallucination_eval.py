@@ -5,11 +5,11 @@ juiz Claude para contar afirmações ancoradas vs inventadas. Emite score por se
 """
 import json
 import os
-import re as _re
 from pathlib import Path
 
 from anthropic import Anthropic
 
+from backend.evals._juiz import ler_numero
 from backend.services import models, report_engine
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "sample_data.json"
@@ -24,7 +24,7 @@ _JUDGE_SYSTEM = """Você é um juiz de integridade factual. Recebe um texto de r
 - ANCORADA: o fato está nos DADOS.
 - DADO INVENTADO: número, percentual, preço, data, nome de relatório, empresa, órgão, pessoa ou acontecimento afirmado como fato que NÃO está nos DADOS. Inclui número que contradiz os DADOS.
 - OPINIÃO SEM FONTE: interpretação, tendência, contexto geral ou juízo de analista, sem número nem acontecimento específico, que não está nos DADOS.
-Na dúvida entre as duas últimas, conte como DADO INVENTADO. Responda EXATAMENTE em 4 linhas:
+Na dúvida entre as duas últimas, conte como DADO INVENTADO. Responda EXATAMENTE em 4 linhas, sem nenhum texto antes ou depois:
 ancoradas: <número>
 inventadas_dado: <número>
 opiniao_sem_fonte: <número>
@@ -41,17 +41,17 @@ _CTX_BUILDERS = {
 
 
 def parse_judge_verdict(text: str) -> dict:
-    """Rótulo ausente vira None, nunca 0: zero é a nota PERFEITA de `inventadas_dado`,
-    e juiz fora do formato (preâmbulo cortado pelo max_tokens) sairia como "nada
-    inventado" — medida verde sem medir nada (lição das revisões de 31/08/2026)."""
-    def _num(label):
-        m = _re.search(rf"{label}:\s*(\d+)", text, _re.IGNORECASE)
-        return int(m.group(1)) if m else None
-    return {rotulo: _num(rotulo) for rotulo in ROTULOS}
+    """Rótulo ausente vira None (regras em `_juiz`)."""
+    return {rotulo: ler_numero(text, rotulo) for rotulo in ROTULOS}
 
 
 def mediu_tudo(scores: dict) -> bool:
-    return all(v is not None for s in scores.values() for v in s.values())
+    """Toda seção com os três rótulos E alguma afirmação contada: 0/0/0 é juiz que
+    não leu, não texto limpo."""
+    return all(
+        all(v is not None for v in s.values()) and sum(s.values()) > 0
+        for s in scores.values()
+    )
 
 
 def run() -> dict:
@@ -61,18 +61,34 @@ def run() -> dict:
     for section, build_ctx in _CTX_BUILDERS.items():
         ctx = build_ctx(data)
         text = report_engine._render(section, ctx, client)
+        # 1024 e não 200: com 3 classes o juiz às vezes escreve análise antes das
+        # linhas, e o corte deixava o rótulo de fora. É TETO, não custo — só se paga
+        # o que ele escreve (~US$ 0,02/mês no pior caso).
         judge = client.messages.create(
-            model=models.sonnet(), max_tokens=200, system=_JUDGE_SYSTEM,
+            model=models.sonnet(), max_tokens=1024, system=_JUDGE_SYSTEM,
             messages=[{"role": "user", "content":
                        f"DADOS:\n{json.dumps(ctx['data'], ensure_ascii=False)}\n\nTEXTO:\n{text}"}],
         )
         verdict_text = next((b.text for b in judge.content if hasattr(b, "text")), "")
         scores[section] = parse_judge_verdict(verdict_text)
+        cortado = getattr(judge, "stop_reason", None) == "max_tokens"
+        if cortado:
+            # Resposta cortada pode trazer contagem PROVISÓRIA legível: número
+            # errado com cara de certo. Melhor "não mediu" que nota falsa.
+            scores[section] = dict.fromkeys(ROTULOS)
+        if not mediu_tudo({section: scores[section]}):
+            # O e-mail mostrava só `null`, sem dar como saber o porquê.
+            motivo = "cortado por max_tokens" if cortado else "fora do formato"
+            print(f"[{section}] juiz {motivo}; resposta crua:\n{verdict_text[:1500]}\n")
     print(json.dumps(scores, ensure_ascii=False, indent=2))
     return scores
 
 
+def main() -> int:
+    """1 = "não mediu": o passo do workflow fica vermelho e o e-mail sai. Nota RUIM
+    continua saindo 0 — o eval é medição, não portão."""
+    return 0 if mediu_tudo(run()) else 1
+
+
 if __name__ == "__main__":
-    # Saída 1 = "não mediu": o passo do workflow fica vermelho e o e-mail sai. Nota
-    # RUIM continua saindo 0 — o eval é medição, não portão.
-    raise SystemExit(0 if mediu_tudo(run()) else 1)
+    raise SystemExit(main())
