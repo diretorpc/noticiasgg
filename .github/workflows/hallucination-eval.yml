@@ -61,19 +61,21 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: python -m backend.evals.news_recall_eval | tee eval-recall.txt
 
-      - name: Falhar se algum eval nao executou
+      - name: Falhar se algum eval nao executou ou nao mediu
         if: always()
         run: |
           # Sem este passo o job fica VERDE com os tres evals mortos: cada um tem
           # `continue-on-error` e nada consolidava. Cron semanal que nunca fica
           # vermelho nao notifica ninguem — o 401 na chave so apareceria para quem
           # abrisse a execucao verde e lesse a tabela (achado 4, 2a revisao).
-          # Metrica RUIM continua nao derrubando; eval que nao RODOU, sim.
+          # Metrica RUIM continua nao derrubando; eval que nao RODOU, sim. Desde
+          # 11/12/2026 tambem derruba o juiz que respondeu fora do formato: o
+          # eval sai 1 em vez de contar rotulo ausente como zero (nota perfeita).
           falhou=0
           for par in "diario:${{ steps.diario.outcome }}" \
                      "grounding:${{ steps.grounding.outcome }}" \
                      "recall:${{ steps.recall.outcome }}"; do
-            [ "${par#*:}" = "success" ] || { echo "eval nao executou: $par"; falhou=1; }
+            [ "${par#*:}" = "success" ] || { echo "eval nao executou ou nao mediu (juiz fora do formato): $par"; falhou=1; }
           done
           exit $falhou
 
@@ -83,7 +85,7 @@ jobs:
           {
             echo '## Evals de alucinacao'
             echo ''
-            echo "ATENCAO: a coluna diz se o eval EXECUTOU, nao se o numero esta bom."
+            echo "ATENCAO: a coluna diz se o eval EXECUTOU E MEDIU, nao se o numero esta bom."
             echo "Metrica ruim nao derruba o passo — leia os blocos abaixo."
             echo ''
             echo "| eval | executou |"

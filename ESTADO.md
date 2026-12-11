@@ -971,7 +971,9 @@ Conversa lida direto de `conversation_history` no Supabase, não de memória.
 1. `services/integrity.py:54` — `validate_and_fix` retorna cedo quando a resposta não
    tem `ANALYSIS_MARKERS` (`📊`, `ANÁLISE`, `Visão Macro`…). Resposta de conversa nunca
    tem esses marcadores. **O validador anti-alucinação está desligado em 100% dos
-   chats.** A correção anterior (jul/2026) cobriu só o relatório diário.
+   chats.** A correção anterior (jul/2026) cobriu só o relatório diário. *(Correção de
+   11/12/2026: nem o relatório diário — lá o corpus sai vazio desde 20/06; ver o item 🔴
+   "O corretor NUNCA rodou no relatório diário".)*
 2. `services/integrity.py:56` — `build_fact_corpus(data)` monta o corpus só dos
    coletores (`market`, `crypto`, `indicators_*`, `commodities_br`, `news`). O que
    volta de `search_web`/`read_article` — a fonte real do número do USDA — **não entra
@@ -1317,6 +1319,79 @@ python -c "from backend.collectors import news; print(news.source_health())"
          investing e os outros crons não gravam título em `sent_news`; e não pega "sessão
          open sem entrega" (envio aceito pela Evolution conta como enviado mesmo sem
          chegar) — e só virar regra depois de medir quantos dias normais têm zero envio.
+- [x] ~~**`Hallucination Eval` falhando todo mês desde 01/09**~~ — **CONSERTADO em 11/12.**
+      Causa única, medida no log: `401 invalid x-api-key`. O segredo `ANTHROPIC_API_KEY` do
+      GitHub era de 20/06; a chave da Vercel foi trocada depois e o GitHub ficou com a velha.
+      O Matheus criou uma chave **só para o eval** (`noticiasgg-github-eval`, console da
+      Anthropic) e gravou com `gh secret set` em 11/12 12:39 UTC. Assim, trocar a chave do
+      robô não mata mais o eval, e vice-versa. Rodada à mão `48784398487`: os três evals
+      **executaram**. Conferir: `gh secret list --repo diretorpc/noticiasgg` (data do segredo).
+- [ ] 🟡 **Notas do eval de 11/12 — INVESTIGADAS no mesmo dia.** Sem base de comparação: o
+      GitHub apaga log após 90 dias (a rodada verde de 31/08 já dá HTTP 410). Rodada do CI:
+      `gh run view 48784398487 --repo diretorpc/noticiasgg --log` (também some em 90 dias).
+      Diagnóstico (rodadas locais extras, só leitura, prompts padrão como no CI):
+      - **Robô — classe do incidente (número/data) LIMPA:** `grounding` perfeito; no relatório
+        diário TODOS os números da análise saíram ancorados.
+      - **Robô — 1 escorregão em 3 conversas:** o `news_recall` do CI soltou "acima de 65%"
+        (régua de mercado para lavoura boa) que NÃO está no artigo; as 2 rodadas locais
+        seguintes saíram limpas (só 61/62/51, coerentes). O "coerente: False" do CI vem
+        INTEIRO desse número (`coerente = sem inventado E sem contradição`; contradição foi
+        zero). O corretor (Haiku, `integrity.SYSTEM_VALIDATOR_CHAT`) manda apagar percentual
+        fora do corpus e deixou passar — limite já escrito no `validate_and_fix`: é REDE, não
+        portão. Decisão em aberto: portão determinístico de `\d+%` fora do corpus? Risco:
+        apagar número derivado legítimo ("recuou 1 ponto").
+      - **Teste — defeito 1:** o fixture do relatório diário tem **1 notícia só**; a seção
+        de notícias responde "Dados insuficientes… Apenas 1 item" e a nota dela é ruído.
+      - **Teste — defeito 2:** o juiz do relatório diário conta opinião de analista ("a
+        demanda chinesa segue como pilar", "o Brasil mantém posição competitiva") como
+        "inventada", junto com número inventado. Os 6 "inventados" da análise eram TODOS
+        desse tipo. A nota mistura o grave (número falso) com o discutível (contexto).
+      Reproduzir o diagnóstico: `PYTHONPATH=. python -m backend.evals.news_recall_eval`
+      (repetir 3x) e o relatório diário com o juiz pedindo a LISTA do que contou.
+      **Defeitos 1 e 2 consertados em 11/12 (branch `fix/eval-juiz-e-fixture`), com a
+      revisão do Apolo incorporada:**
+      - fixture: 7 notícias (uma viral, para a seleção ter o que descartar) e 6 itens de
+        política, todos com `resumo`/`url`/`publicado_em` como em produção;
+      - juiz conta `inventadas_dado` (grave) e `opiniao_sem_fonte` (informativo) separados;
+      - juiz dos dois evals responde **JSON garantido pela API** (saída estruturada,
+        `backend/evals/_juiz.py`). Texto livre deu duas rodadas de revisão com grafia
+        nova a cada remendo do leitor (negrito, acento, preâmbulo, nome da classe igual
+        ao rótulo). Vai por `extra_body` porque o SDK fixado (`anthropic==0.69.0`) é
+        anterior ao `output_config` — provado com o 0.69.0 num ambiente isolado. Não é
+        `tool_choice` forçado de propósito: Sonnet 5.5/Opus 5.5 recusam com 400;
+      - campo ausente ou inválido é `None`, nunca 0; cortado (`max_tokens`) ou recusado
+        também; `hallucination_eval` e `grounding_eval` saem 1 quando o juiz não mediu
+        (ou contou 0/0/0) e imprimem a resposta crua no log; teto do juiz 4096 (folga
+        para modelo que pensa por padrão); bloco de tipo desconhecido antes do JSON é
+        pulado (o SDK 0.69.0 o monta como `TextBlock` com `text=None`).
+      Medido em 11/12 pelos módulos de verdade com o JSON (local, sem Supabase): os dois
+      mediram tudo e saíram 0; relatório diário com `inventadas_dado` 0 / 1 / 0. Numa
+      rodada de diagnóstico anterior, a análise teve 2 dados sem base ("tensão comercial
+      sino-americana", pecuária aquecida) — a análise oscila entre 0 e 2.
+      **Atenção ao ler a nota da análise:** o prompt `_ANALISE` MANDA usar conhecimento
+      próprio ("demanda global (especialmente China)… pecuária"), então `inventadas_dado`
+      > 0 ali pode ser o prompt pedindo, não o modelo desobedecendo — decisão de produto.
+      🟡 Fixture ainda fora do formato de produção nos indicadores: tem `"cpi": 3.1`, mas
+      produção manda `"CPI (inflação EUA)": {"valor": <ÍNDICE>, "variacao": …}` (e
+      `"SELIC (% a.a.)"`). O eval não enxerga o erro provável de produção (ler o índice
+      como inflação). `S&P 500: 746.74` também está errado (achado 7 do Apolo, 11/12).
+- [ ] 🔴 **O corretor NUNCA rodou no relatório diário — desde 20/06/2026.** Medido em
+      11/12 (achado 1 do Apolo, conferido por mim): `integrity.build_fact_corpus` lê as
+      chaves `market`/`crypto`/`indicators_*`/`news`/`politics_br`, e os adaptadores do
+      relatório (`report_engine.adapt_*`, commit `ea8be05`) mandam `bolsas`/`cambio`/
+      `cripto`/`indicadores_*`/`noticias`/`politica`. O corpus sai vazio e o
+      `validate_and_fix` devolve o texto sem chamar o Haiku, nas TRÊS seções. Notícias e
+      política nem têm marcador de análise. O teste do `_render` troca `validate_and_fix`
+      por função falsa: prova que é chamada, não que age. Medido também: nos relatórios de
+      teste de hoje, todo NÚMERO saiu ancorado — o risco é a rede faltar no dia em que o
+      gerador errar. **Religar só trocando as chaves APAGARIA dado certo:** o corpus leva só
+      títulos, e "6,2 milhões de t", "8%", "terceira reunião" estão no `resumo`. Conserto
+      pede: corpus com as chaves em português + `resumo` (com `_escape`), modo explícito
+      em vez de adivinhar pelo 📊, medir o teto de 6.000 caracteres, e teste sem função
+      falsa (`_render("analise", …)` tem que chamar o Haiku). Muda o que vai ao WhatsApp
+      de todos: precisa do OK do Matheus. Provar: `python -c "from backend.services import
+      integrity, report_engine as r; print(repr(integrity.build_fact_corpus(r.adapt_politica([{'titulo':'x'}])['data'])))"`
+      (hoje imprime `''`).
 - [ ] 🟡 Tirar `restart: always` da v1.8.2 TAMBÉM no compose antigo (feito só via `docker
       update`; se alguém subir a stack v1 pelo compose, volta). Ou apagar o container de vez.
 - [ ] 🟡 **O `<hoje>` NÃO chega ao relatório diário de verdade.** Ele existe em
