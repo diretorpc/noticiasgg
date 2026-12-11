@@ -1392,8 +1392,9 @@ python -c "from backend.collectors import news; print(news.source_health())"
       de todos: precisa do OK do Matheus. Provar: `python -c "from backend.services import
       integrity, report_engine as r; print(repr(integrity.build_fact_corpus(r.adapt_politica([{'titulo':'x'}])['data'])))"`
       (antes do conserto imprimia `''`).
-      **11/12, à tarde — encanamento CONSERTADO na branch `claude/determined-fermi-59550c`
-      (PR aberto, sem merge), mas o corretor segue DESLIGADO de propósito.** Feito: as três
+      **11/12, à tarde — encanamento CONSERTADO: PR #49 EM PRODUÇÃO 11/12 17:44 BRT (merge
+      `76f93ef` pelo Matheus, deploy dos dois projetos `success`, health `ok`), com o
+      corretor DESLIGADO de propósito.** Feito: as três
       coisas acima + teto próprio do relatório (16.000; notícias reais dão ~10.500 e no de
       6.000 o corpus saía sempre truncado) + cliente de 30 s sem retentativa dentro de
       proteção + prompt do validador avisado de que fonte em inglês traduzida CONTA. Ligar =
@@ -1410,9 +1411,28 @@ python -c "from backend.collectors import news; print(news.source_health())"
       --verdades "trecho1|trecho2"` — os trechos conferidos À MÃO nos itens do dia.
       ⚠️ O prompt novo do validador vale também, com chave ou sem, para o `/api/send-report`
       com 📊 (rota do n8n, parada desde 07/09).
-      ⛔ **Decisão do Matheus antes de ligar:** (1) aceitar a troca medida, ou modo sombra
-      (roda, grava antes/depois, entrega o original) por uma semana com NewsAPI real;
-      (2) o corretor pode cortar opinião da análise? Ver o PR.
+      ✅ **Decisão do Matheus (11/12): MODO SOMBRA antes de ligar** — PR #50 (branch
+      `claude/corretor-sombra`). Os telefones da chave `report.corretor_sombra`
+      (`agent_config`, lista JSON, grafia de `report_schedules`) recebem o texto do Sonnet
+      INTOCADO; depois de TODOS os envios do cron, o corretor roda nesses textos e grava
+      antes / saída crua do Haiku / depois / dados na tabela `corretor_sombra` (migration
+      012 — o cabeçalho dela diz como ler cada linha). Não atrasa ninguém, para antes dos
+      300 s da função, e desliga apagando a linha da chave (sem deploy).
+      **Entram OS DOIS relatórios agendados (Matheus e G.Mouro), decisão do Matheus:** o
+      dele tem só 3 seções de texto por semana (6 pares em 2 semanas, pouco para decidir);
+      o do G.Mouro, ~33. Medir de novo (só leitura): `schedules.get_for_phone(<telefone>)`
+      contando `noticias`/`analise`/`politica`.
+      ✅ **012 APLICADA em produção 11/12** via `supabase db query --linked -f` (link em
+      pasta de rascunho, nada no repo). Conferido: RLS ligada, 0 policies, as 10 colunas, e
+      o caminho do backend (`/corretor_sombra?select=id&limit=1`) responde 200.
+      Ordem: aplicar a 012 → merge → gravar a chave → conferir que chegam linhas
+      (`select count(*), max(criado_em) from corretor_sombra`; 0 = conferir a grafia do
+      telefone e procurar `corretor_sombra write failed` no log da Vercel).
+      ⏰ **Analisar a partir de 25/12/2026** (2 semanas): ler cada linha pela regra da 012,
+      deduplicar por (secao, antes) e, em cada `depois ≠ antes`, conferir À MÃO contra
+      `dados`: invenção que ele pegou × fato verdadeiro que ele apagou. É isso que decide
+      ligar (`report.corretor_ligado`). A pergunta (2) — o corretor pode cortar opinião da
+      análise, que o prompt `_ANALISE` manda escrever? — se responde com os mesmos pares.
       🟡 O eval mensal (`hallucination-eval.yml`) não tem Supabase: lá o corretor fica sempre
       desligado — a nota continua comparável, mas não mede o texto que sai depois de ligado.
       🟡 Se ligar: falha/timeout/rejeição do corretor só vão a log; o boletim diário não conta
