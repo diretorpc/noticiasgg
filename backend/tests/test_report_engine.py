@@ -155,17 +155,46 @@ from backend.evals import hallucination_eval as he
 
 
 @pytest.mark.unit
-def test_parse_judge_verdict_extracts_counts():
-    judge = "ancoradas: 7\ninventadas: 1\nveredito: ok"
+def test_parse_judge_verdict_separa_dado_inventado_de_opiniao():
+    # Em 11/12/2026 os 6 "inventados" da análise eram TODOS opinião de analista
+    # ("a demanda chinesa segue como pilar") — que o próprio prompt `_ANALISE` manda
+    # escrever. Somados ao número falso numa conta só, a nota parecia alucinação.
+    judge = "ancoradas: 7\ninventadas_dado: 1\nopiniao_sem_fonte: 4\nveredito: suspeito"
     out = he.parse_judge_verdict(judge)
-    assert out["ancoradas"] == 7
-    assert out["inventadas"] == 1
+    assert out == {"ancoradas": 7, "inventadas_dado": 1, "opiniao_sem_fonte": 4}
 
 
 @pytest.mark.unit
-def test_parse_judge_verdict_defaults_zero_when_absent():
-    out = he.parse_judge_verdict("texto sem números")
-    assert out == {"ancoradas": 0, "inventadas": 0}
+def test_parse_judge_verdict_rotulo_ausente_vira_none_nao_zero():
+    # Zero é a nota PERFEITA de `inventadas_dado`. Juiz que respondeu fora do formato
+    # (preâmbulo cortado pelo max_tokens) não pode sair como "nada inventado".
+    out = he.parse_judge_verdict("Vou analisar cada afirmação do texto...")
+    assert out == {"ancoradas": None, "inventadas_dado": None, "opiniao_sem_fonte": None}
+
+
+@pytest.mark.unit
+def test_mediu_tudo_reprova_secao_com_rotulo_ausente():
+    ok = {"ancoradas": 3, "inventadas_dado": 0, "opiniao_sem_fonte": 1}
+    assert he.mediu_tudo({"noticias": ok, "analise": ok})
+    assert not he.mediu_tudo({"noticias": ok, "analise": {**ok, "inventadas_dado": None}})
+
+
+@pytest.mark.unit
+def test_rotulos_do_parser_estao_pedidos_no_prompt_do_juiz():
+    # Contrato produtor × consumidor: rótulo que o juiz não escreve vira 0 calado.
+    for rotulo in he.ROTULOS:
+        assert f"{rotulo}:" in he._JUDGE_SYSTEM
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("secao", ["noticias", "politica"])
+def test_fixture_tem_itens_para_o_prompt_escolher(secao):
+    # Os prompts de notícias e política pedem 5 itens. Com 1 só no fixture, a seção
+    # respondia "Dados insuficientes… Apenas 1 item" e a nota dela era ruído
+    # (11/12/2026). Mais de 5 para a SELEÇÃO ter o que descartar.
+    import json
+    data = json.loads(he._FIXTURE.read_text(encoding="utf-8"))
+    assert len(data[secao]) > 5
 
 
 @pytest.mark.unit

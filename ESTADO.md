@@ -1317,6 +1317,44 @@ python -c "from backend.collectors import news; print(news.source_health())"
          investing e os outros crons não gravam título em `sent_news`; e não pega "sessão
          open sem entrega" (envio aceito pela Evolution conta como enviado mesmo sem
          chegar) — e só virar regra depois de medir quantos dias normais têm zero envio.
+- [x] ~~**`Hallucination Eval` falhando todo mês desde 01/09**~~ — **CONSERTADO em 11/12.**
+      Causa única, medida no log: `401 invalid x-api-key`. O segredo `ANTHROPIC_API_KEY` do
+      GitHub era de 20/06; a chave da Vercel foi trocada depois e o GitHub ficou com a velha.
+      O Matheus criou uma chave **só para o eval** (`noticiasgg-github-eval`, console da
+      Anthropic) e gravou com `gh secret set` em 11/12 12:39 UTC. Assim, trocar a chave do
+      robô não mata mais o eval, e vice-versa. Rodada à mão `48784398487`: os três evals
+      **executaram**. Conferir: `gh secret list --repo diretorpc/noticiasgg` (data do segredo).
+- [ ] 🟡 **Notas do eval de 11/12 — INVESTIGADAS no mesmo dia.** Sem base de comparação: o
+      GitHub apaga log após 90 dias (a rodada verde de 31/08 já dá HTTP 410). Rodada do CI:
+      `gh run view 48784398487 --repo diretorpc/noticiasgg --log` (também some em 90 dias).
+      Diagnóstico (rodadas locais extras, só leitura, prompts padrão como no CI):
+      - **Robô — classe do incidente (número/data) LIMPA:** `grounding` perfeito; no relatório
+        diário TODOS os números da análise saíram ancorados.
+      - **Robô — 1 escorregão em 3 conversas:** o `news_recall` do CI soltou "acima de 65%"
+        (régua de mercado para lavoura boa) que NÃO está no artigo; as 2 rodadas locais
+        seguintes saíram limpas (só 61/62/51, coerentes). O "coerente: False" do CI vem
+        INTEIRO desse número (`coerente = sem inventado E sem contradição`; contradição foi
+        zero). O corretor (Haiku, `integrity.SYSTEM_VALIDATOR_CHAT`) manda apagar percentual
+        fora do corpus e deixou passar — limite já escrito no `validate_and_fix`: é REDE, não
+        portão. Decisão em aberto: portão determinístico de `\d+%` fora do corpus? Risco:
+        apagar número derivado legítimo ("recuou 1 ponto").
+      - **Teste — defeito 1:** o fixture do relatório diário tem **1 notícia só**; a seção
+        de notícias responde "Dados insuficientes… Apenas 1 item" e a nota dela é ruído.
+      - **Teste — defeito 2:** o juiz do relatório diário conta opinião de analista ("a
+        demanda chinesa segue como pilar", "o Brasil mantém posição competitiva") como
+        "inventada", junto com número inventado. Os 6 "inventados" da análise eram TODOS
+        desse tipo. A nota mistura o grave (número falso) com o discutível (contexto).
+      Reproduzir o diagnóstico: `PYTHONPATH=. python -m backend.evals.news_recall_eval`
+      (repetir 3x) e o relatório diário com o juiz pedindo a LISTA do que contou.
+      **Defeitos 1 e 2 consertados em 11/12 (branch `fix/eval-juiz-e-fixture`):** fixture
+      com 7 notícias (uma viral, para a seleção ter o que descartar) e 6 itens de política;
+      juiz conta `inventadas_dado` (grave) e `opiniao_sem_fonte` (informativo) separados;
+      rótulo ausente vira `None` e o eval sai 1 ("não mediu"), em vez de 0 parecer nota
+      limpa. Rodada local: notícias escolheu 5 e descartou a viral; análise apontou 2 dados
+      sem base ("tensão comercial sino-americana", pecuária aquecida) e 5 opiniões.
+      **Atenção ao ler a nota da análise:** o prompt `_ANALISE` MANDA usar conhecimento
+      próprio ("demanda global (especialmente China)… pecuária"), então `inventadas_dado`
+      > 0 ali pode ser o prompt pedindo, não o modelo desobedecendo — decisão de produto.
 - [ ] 🟡 Tirar `restart: always` da v1.8.2 TAMBÉM no compose antigo (feito só via `docker
       update`; se alguém subir a stack v1 pelo compose, volta). Ou apagar o container de vez.
 - [ ] 🟡 **O `<hoje>` NÃO chega ao relatório diário de verdade.** Ele existe em

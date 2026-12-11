@@ -14,10 +14,21 @@ from backend.services import models, report_engine
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "sample_data.json"
 
-_JUDGE_SYSTEM = """Você é um juiz de integridade factual. Recebe um texto de relatório e os DADOS que o originaram (JSON). Conte quantas afirmações factuais do texto estão ANCORADAS nos dados e quantas são INVENTADAS (não verificáveis nos dados). Responda EXATAMENTE em 3 linhas:
+# Duas classes de "sem âncora", contadas SEPARADAS. Somadas numa conta só, a nota de
+# 11/12/2026 dizia "6 inventadas" na análise e eram TODAS opinião de analista — que o
+# próprio prompt `_ANALISE` manda escrever ("analise com seu conhecimento do setor").
+# O grave é o DADO falso (a forma do incidente de 18/08); opinião é informativo.
+ROTULOS = ("ancoradas", "inventadas_dado", "opiniao_sem_fonte")
+
+_JUDGE_SYSTEM = """Você é um juiz de integridade factual. Recebe um texto de relatório e os DADOS que o originaram (JSON). Classifique cada afirmação do texto em UMA de três classes:
+- ANCORADA: o fato está nos DADOS.
+- DADO INVENTADO: número, percentual, preço, data, nome de relatório, empresa, órgão, pessoa ou acontecimento afirmado como fato que NÃO está nos DADOS. Inclui número que contradiz os DADOS.
+- OPINIÃO SEM FONTE: interpretação, tendência, contexto geral ou juízo de analista, sem número nem acontecimento específico, que não está nos DADOS.
+Na dúvida entre as duas últimas, conte como DADO INVENTADO. Responda EXATAMENTE em 4 linhas:
 ancoradas: <número>
-inventadas: <número>
-veredito: <ok|suspeito>"""
+inventadas_dado: <número>
+opiniao_sem_fonte: <número>
+veredito: <suspeito se inventadas_dado > 0, senão ok>"""
 
 _CTX_BUILDERS = {
     "noticias": lambda d: report_engine.adapt_noticias(d.get("noticias", [])),
@@ -30,10 +41,17 @@ _CTX_BUILDERS = {
 
 
 def parse_judge_verdict(text: str) -> dict:
+    """Rótulo ausente vira None, nunca 0: zero é a nota PERFEITA de `inventadas_dado`,
+    e juiz fora do formato (preâmbulo cortado pelo max_tokens) sairia como "nada
+    inventado" — medida verde sem medir nada (lição das revisões de 31/08/2026)."""
     def _num(label):
         m = _re.search(rf"{label}:\s*(\d+)", text, _re.IGNORECASE)
-        return int(m.group(1)) if m else 0
-    return {"ancoradas": _num("ancoradas"), "inventadas": _num("inventadas")}
+        return int(m.group(1)) if m else None
+    return {rotulo: _num(rotulo) for rotulo in ROTULOS}
+
+
+def mediu_tudo(scores: dict) -> bool:
+    return all(v is not None for s in scores.values() for v in s.values())
 
 
 def run() -> dict:
@@ -55,4 +73,6 @@ def run() -> dict:
 
 
 if __name__ == "__main__":
-    run()
+    # Saída 1 = "não mediu": o passo do workflow fica vermelho e o e-mail sai. Nota
+    # RUIM continua saindo 0 — o eval é medição, não portão.
+    raise SystemExit(0 if mediu_tudo(run()) else 1)
