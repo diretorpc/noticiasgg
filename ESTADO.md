@@ -13,7 +13,10 @@
 
 ---
 
-## 15/12/2026 — calendário do Copom 2027 (branch `fix/copom-2027`)
+## 15/12/2026 — calendário do Copom 2027 (PR #51)
+
+**PR #51 EM PRODUÇÃO 15/12/2026 13:35 BRT** (merge `51d5d1a` pelo Matheus; deploy dos dois
+projetos `success`, CI `success`, health `ok`). 3 rodadas do Apolo, a última sem achado.
 
 O alerta "Reunião do COPOM hoje" (`alert_checker._check_copom`) só dispara se a data de
 hoje (BRT) está em `alert_rules.COPOM_DATES`. A lista só tinha 2026: a partir de 01/01/2027
