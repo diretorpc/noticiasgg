@@ -13,6 +13,32 @@
 
 ---
 
+## 15/12/2026 — boletim diário avisa quando falta ano no calendário do Copom (branch `feat/copom-calendar-health`)
+
+Fecha o furo da catraca (ela só quebra em push). Check novo `copom_calendario` em
+`health.py::_check_copom_calendario`, **só no boletim** (`collect_status_completo`). O
+`/api/health` público não muda, então nada muda para o UptimeRobot nem para o vigia
+externo. O dia é contado em BRT.
+- ❌ `error`: o ano corrente não tem data, ou seja, o alerta do Copom já está mudo.
+- ⚠️ `warn`: de **novembro** em diante, quando o ano seguinte não tem data. O BCB divulga o
+  calendário em junho, mas avisar desde lá daria meio ano de amarelo diário, e aviso que
+  nunca some ensina a não ler o boletim.
+- ⚠️ `warn`: um item torto na lista. O `error` de ano faltando vem antes dele, para não
+  ficar escondido.
+- A mensagem aponta os DOIS lugares a editar: `COPOM_DATES` e o `_OFICIAL` do teste. O CI
+  cobra os dois.
+- Hoje a linha sai "Calendário do Copom: OK (até 2027)".
+
+Nos testes, os helpers `_completo` (test_anthropic_status) e `_completo_soja` (test_health)
+fixam este check em ok. Sem isso, eles mudariam de resposta sozinhos em novembro.
+
+Revisão: Apolo, 1ª rodada com 5 achados, todos corrigidos. O pior era o teste do fuso
+passar por coincidência em dez/2026 com `date.today()`: agora congela em 2031. 15 mutações
+foram todas pegas.
+Medir: `python -m pytest backend/tests/test_health.py -m unit -q -k copom`
+
+---
+
 ## 15/12/2026 — calendário do Copom 2027 (PR #51)
 
 **PR #51 EM PRODUÇÃO 15/12/2026 13:35 BRT** (merge `51d5d1a` pelo Matheus; deploy dos dois
@@ -40,7 +66,7 @@ Conferir depois da 1ª reunião de 2027 (deve ser perto de 07:00 BRT = 10:00 UTC
 `select rule_id, last_triggered_at from system_alert_state where rule_id like 'copom_%'`
 Medir: `python -m pytest backend/tests/test_alert_rules_copom.py -m unit -q`
 ⏰ **Próxima troca: até 31/12/2027.** O calendário de 2027 saiu em jun/2026, então o de 2028
-deve sair em jun/2027.
+deve sair em jun/2027. A partir de 01/11/2027 o boletim diário cobra (ver seção acima).
 
 ---
 

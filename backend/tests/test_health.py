@@ -1,6 +1,6 @@
 import copy
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -334,9 +334,11 @@ def test_digest_diario_confere_as_fontes():
     assert "18/20" in health.format_digest(st)
 
 
-def _completo_soja(describe_return, sonda=None, fontes=None):
+def _completo_soja(describe_return, sonda=None, fontes=None, copom=None):
     """Molde de `_completo` em test_anthropic_status.py: `collect_status` fixo em
-    ok e só a peça sob teste (soja_fretes.describe) varia."""
+    ok e só a peça sob teste (soja_fretes.describe) varia. O calendário do Copom
+    também fica fixo: ele lê o relógio, e sem isto o teste mudaria de resposta
+    sozinho em novembro, quando o ano seguinte ainda não estiver cadastrado."""
     with patch.object(health.anthropic_status, "sondar",
                       return_value=sonda or {"status": "ok"}), \
          patch.object(health, "collect_status",
@@ -344,6 +346,8 @@ def _completo_soja(describe_return, sonda=None, fontes=None):
                                     "checked_at": "t"}), \
          patch("backend.collectors.news.source_health",
                return_value=fontes or {"vivas": 20, "total": 20, "mortas": []}), \
+         patch.object(health, "_check_copom_calendario",
+                      return_value=copom or {"status": "ok", "ate": 2027}), \
          patch.object(health.soja_fretes, "describe", return_value=describe_return):
         return health.collect_status_completo()
 
@@ -537,3 +541,128 @@ def test_contagem_de_entregas_le_o_content_range():
         assert sb.count_recent_alert_messages(hours=24) == 41
     with patch.object(sb, "_client", return_value=_cliente({})):
         assert sb.count_recent_alert_messages(hours=24) == 0
+
+
+# ── calendário do Copom no boletim (15/12/2026) ───────────────────────────────
+# `alert_rules.COPOM_DATES` é cravada à mão, um ano por vez. Ano sem data = o
+# alerta "Reunião do COPOM hoje" fica mudo, sem erro nenhum. O teste-catraca de
+# test_alert_rules_copom.py só reprova quando alguém faz push, e o projeto já
+# ficou 59 dias sem push. O boletim roda todo dia sozinho: é ele que avisa.
+
+_SO_2026 = {"2026-01-28", "2026-12-09"}
+_2026_E_2027 = _SO_2026 | {"2027-01-27"}
+
+
+def _copom(datas, hoje):
+    with patch.object(health.alert_rules, "COPOM_DATES", datas):
+        return health._check_copom_calendario(hoje)
+
+
+@pytest.mark.unit
+def test_copom_calendario_ok_com_o_ano_corrente_e_o_seguinte():
+    r = _copom(_2026_E_2027, date(2026, 12, 15))
+    assert r["status"] == "ok"
+    assert r["ate"] == 2027
+
+
+@pytest.mark.unit
+def test_copom_calendario_sem_o_ano_corrente_e_error():
+    """O alerta já está mudo: não é aviso, é defeito no ar."""
+    r = _copom(_SO_2026, date(2027, 1, 5))
+    assert r["status"] == "error"
+    assert "2027" in r["message"]
+    assert "COPOM_DATES" in r["message"], "o aviso tem que dizer ONDE resolver"
+    # O CI cobra os dois lugares: quem seguir só metade toma vermelho no push.
+    assert "_OFICIAL" in r["message"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("hoje", [date(2026, 11, 1), date(2026, 12, 31)])
+def test_copom_calendario_sem_o_ano_seguinte_avisa_a_partir_de_novembro(hoje):
+    r = _copom(_SO_2026, hoje)
+    assert r["status"] == "warn"
+    assert "2027" in r["message"]
+    assert "COPOM_DATES" in r["message"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("hoje", [date(2026, 1, 2), date(2026, 10, 31)])
+def test_copom_calendario_sem_o_ano_seguinte_fica_quieto_antes_de_novembro(hoje):
+    """O BCB divulga o calendário do ano seguinte por volta de junho. Avisar desde
+    lá seria meio ano de amarelo diário, e aviso que nunca some ensina o dono a
+    não ler o boletim. De novembro até a 1ª reunião (fim de janeiro) sobram ~3 meses."""
+    assert _copom(_SO_2026, hoje)["status"] == "ok"
+
+
+@pytest.mark.unit
+def test_copom_calendario_data_torta_vira_warn_e_nao_derruba_o_boletim():
+    """O boletim é quem avisa das falhas: ele não pode morrer de uma."""
+    r = _copom(_SO_2026 | {"lixo", None}, date(2026, 6, 1))
+    assert r["status"] == "warn"
+    assert "lixo" in r["message"]
+
+
+@pytest.mark.unit
+def test_copom_calendario_item_torto_nao_esconde_o_ano_faltando():
+    """Achado 4 do Apolo (15/12): ler a lista de uma vez fazia um item torto
+    rebaixar o `error` (ano corrente faltando) para um `warn` de lista ilegível."""
+    r = _copom(_SO_2026 | {"lixo"}, date(2027, 1, 5))
+    assert r["status"] == "error"
+    assert "2027" in r["message"]
+
+
+class _Relogio(datetime):
+    """Relógio parado num INSTANTE (UTC). `now(tz)` devolve esse instante no fuso
+    pedido: assim o teste reprova se o código contar o dia em UTC."""
+    instante: datetime
+
+    @classmethod
+    def now(cls, tz=None):
+        assert tz is not None, "now() sem fuso usa o relógio da máquina"
+        return cls.instante.astimezone(tz)
+
+
+@pytest.mark.unit
+def test_copom_calendario_conta_o_dia_em_brasilia_e_nao_em_utc():
+    """31/12 às 23h em Brasília já é 01/01 em UTC. Contado em UTC, viraria
+    `error` (ano corrente sem data) três horas antes da virada de verdade.
+
+    Ano 2030/31 de propósito, longe do relógio real: congelado em 31/12/2026 o
+    teste dava a mesma resposta que `date.today()` em dez/2026 e passava com o
+    relógio errado (achado 1 do Apolo, 15/12). Aqui, qualquer leitura que fure o
+    `_Relogio` (today(), utcnow()) cai num ano sem data e vira `error`."""
+    _Relogio.instante = datetime(2031, 1, 1, 2, 0, tzinfo=timezone.utc)
+    with patch.object(health, "datetime", _Relogio):
+        r = _copom({"2030-12-11"}, None)
+    assert r["status"] == "warn", r
+    assert "2031" in r["message"]
+
+
+@pytest.mark.unit
+def test_boletim_traz_o_calendario_do_copom_e_o_cabecalho_acompanha():
+    problema = {"status": "error",
+                "message": "sem as datas de 2027 — cadastre em alert_rules.COPOM_DATES"}
+    r = _completo_soja(_SOJA_10_DIAS, copom=problema)
+    assert r["checks"]["copom_calendario"] == problema
+    assert r["status"] == "error", "o cabeçalho continuou dizendo ok"
+    texto = health.format_digest(r)
+    assert "❌ Calendário do Copom: sem as datas de 2027" in texto
+
+
+@pytest.mark.unit
+def test_linha_do_copom_ok_diz_ate_quando_esta_coberto():
+    assert health._line_copom_calendario({"status": "ok", "ate": 2027}) == \
+        "• Calendário do Copom: OK (até 2027)"
+
+
+@pytest.mark.unit
+def test_linha_do_copom_em_aviso_usa_o_icone_amarelo():
+    linha = health._line_copom_calendario({"status": "warn", "message": "sem as datas de 2028"})
+    assert linha.startswith("• ⚠️ ")
+    assert "sem as datas de 2028" in linha
+
+
+@pytest.mark.unit
+def test_linha_do_copom_nao_aparece_quando_o_check_nao_rodou():
+    """Igual a soja e fontes: exclusivo do collect_status_completo."""
+    assert "Copom" not in health.format_digest(_STATUS_OK)

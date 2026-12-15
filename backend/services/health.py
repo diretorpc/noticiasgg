@@ -1,9 +1,10 @@
 import os
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import logging
 
-from backend.services import anthropic_status, soja_fretes, supabase, whatsapp
+from backend.services import alert_rules, anthropic_status, soja_fretes, supabase, whatsapp
+from backend.services.date_brt import BRT as _BRT
 
 logger = logging.getLogger("noticiasgg")
 
@@ -153,6 +154,7 @@ def collect_status_completo() -> dict:
         check = {"status": "warn", "message": str(e)[:120]}
     status["checks"]["news_sources"] = check
     status["checks"]["soja_fretes"] = _check_soja_fretes()
+    status["checks"]["copom_calendario"] = _check_copom_calendario()
     # `_reavaliar` no lugar do `if` antigo: ele só sabia promover "ok" -> "warn"
     # para as FONTES. Com a sonda da Anthropic entrando aqui, saldo esgotado é
     # `error` e o cabeçalho continuaria dizendo "ok" — a mesma mentira que a
@@ -191,6 +193,40 @@ def _check_soja_fretes() -> dict:
             message = f"editados há {idade} dias (>60): confira com o primo"
     return {"status": "warn", "message": message, "idade_dias": d.get("idade_dias"),
             "updated_at": d.get("updated_at")}
+
+
+# O BCB divulga o calendário do ano seguinte por volta de junho, mas avisar desde
+# lá seria meio ano de amarelo diário: aviso que nunca some ensina a não ler o
+# boletim. De novembro até a 1ª reunião do ano (fim de janeiro) sobram ~3 meses.
+_COPOM_AVISAR_A_PARTIR_DO_MES = 11
+
+
+def _check_copom_calendario(hoje: date | None = None) -> dict:
+    """`alert_rules.COPOM_DATES` é cravada à mão, um ano por vez. Ano sem data =
+    o alerta "Reunião do COPOM hoje" fica mudo, sem erro nenhum. O teste-catraca
+    só reprova em push, e o projeto já ficou 59 dias sem push; este check roda
+    todo dia no boletim, sozinho. Só no boletim: o `/api/health` público não muda."""
+    hoje = hoje or datetime.now(_BRT).date()
+    # Item a item: um item torto não pode esconder o pior caso (ano faltando).
+    anos: set[int] = set()
+    ruins: list[str] = []
+    for d in alert_rules.COPOM_DATES:
+        try:
+            anos.add(int(d[:4]))
+        except Exception:
+            ruins.append(repr(d)[:20])
+    # O CI cobra os dois lugares (test_calendario_copom_so_tem_anos_conferidos):
+    # quem seguir só metade da instrução toma vermelho no push.
+    onde = "cadastre em alert_rules.COPOM_DATES e no _OFICIAL de test_alert_rules_copom.py"
+    if hoje.year not in anos:
+        return {"status": "error",
+                "message": f"sem as datas de {hoje.year}, o alerta de dia de Copom está mudo — {onde}"}
+    if ruins:
+        return {"status": "warn", "message": f"item ilegível em COPOM_DATES: {', '.join(ruins[:3])}"}
+    if hoje.month >= _COPOM_AVISAR_A_PARTIR_DO_MES and hoje.year + 1 not in anos:
+        return {"status": "warn",
+                "message": f"sem as datas de {hoje.year + 1} (1ª reunião costuma ser no fim de janeiro) — {onde}"}
+    return {"status": "ok", "ate": max(anos)}
 
 
 _ICON = {"ok": "✅", "warn": "⚠️", "error": "❌"}
@@ -268,6 +304,13 @@ def _line_soja_fretes(v: dict) -> str:
     return f"• {_ICON['warn']} Fretes Soja Disponível: {v.get('message', 'indisponível')}"
 
 
+def _line_copom_calendario(v: dict) -> str:
+    if v.get("status") == "ok":
+        return f"• Calendário do Copom: OK (até {v.get('ate')})"
+    icone = _ICON["error"] if v.get("status") == "error" else _ICON["warn"]
+    return f"• {icone} Calendário do Copom: {v.get('message', 'indisponível')}"
+
+
 def format_digest(status: dict) -> str:
     checks = status.get("checks", {})
     problems = [k for k, v in checks.items() if v.get("status") in ("warn", "error")]
@@ -285,6 +328,8 @@ def format_digest(status: dict) -> str:
         lines.append(_line_news_sources(checks["news_sources"]))
     if "soja_fretes" in checks:  # ausente quando veio do collect_status simples
         lines.append(_line_soja_fretes(checks["soja_fretes"]))
+    if "copom_calendario" in checks:  # ausente quando veio do collect_status simples
+        lines.append(_line_copom_calendario(checks["copom_calendario"]))
     return "\n".join(lines)
 
 
