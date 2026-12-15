@@ -103,6 +103,8 @@ def _completo(sonda):
                                     "checked_at": "t"}), \
          patch("backend.collectors.news.source_health",
                return_value={"vivas": 20, "total": 20, "mortas": []}), \
+         patch.object(health, "_check_copom_calendario",
+                      return_value={"status": "ok", "ate": 2027}), \
          patch.object(health.soja_fretes, "describe",
                       return_value={"fretes": {"pontal": 9.0, "uberaba": 12.0, "canarana": 27.0},
                                     "pracas": [], "is_custom": True, "updated_at": "2026-09-01T00:00:00+00:00",
