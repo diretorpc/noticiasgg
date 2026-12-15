@@ -12,7 +12,7 @@ from anthropic import Anthropic
 
 from backend.collectors import eia, market
 from backend.services import anthropic_status, models, supabase, web_search, whatsapp
-from backend.services.alert_rules import RULES, COPOM_DATES_2026, AlertRule
+from backend.services.alert_rules import RULES, COPOM_DATES, AlertRule
 from backend.services.secrets_mask import sanitize_error
 
 logger = logging.getLogger("noticiasgg.alerts")
@@ -247,9 +247,22 @@ def _check_price_rules(data: dict, recipients: list[dict], errors: list[str] | N
     return total
 
 
+# Janela do aviso do Copom, em horas BRT [início, fim). A decisão sai ~18:30 e a
+# mensagem diz "decide hoje… sai após o fechamento": depois das 18h ela já está
+# vencida, e antes das 7h ninguém lê. Sem janela, o cron de 15 min mandava à
+# 00:00 e, vencidas as 20 h de cooldown, de novo às 20:15 — o último envio gravado
+# nas reuniões de 16/09, 04/11 e 09/12/2026 foi às 20:15 BRT (Apolo, 15/12/2026).
+# A janela (11 h) é menor que o cooldown (20 h): no máximo um envio por reunião.
+_COPOM_JANELA_HORAS = (7, 18)
+
+
 def _check_copom(recipients: list[dict], errors: list[str] | None = None) -> int:
-    today = datetime.now(_BRT).strftime("%Y-%m-%d")
-    if today not in COPOM_DATES_2026:
+    agora = datetime.now(_BRT)
+    today = agora.strftime("%Y-%m-%d")
+    if today not in COPOM_DATES:
+        return 0
+    inicio, fim = _COPOM_JANELA_HORAS
+    if not inicio <= agora.hour < fim:
         return 0
     rule_id = f"copom_{today}"
     if not _cooldown_ok(rule_id, hours=20):
