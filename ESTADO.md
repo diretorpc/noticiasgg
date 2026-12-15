@@ -13,7 +13,11 @@
 
 ---
 
-## 15/12/2026 — boletim diário avisa quando falta ano no calendário do Copom (branch `feat/copom-calendar-health`)
+## 15/12/2026 — boletim diário avisa quando falta ano no calendário do Copom (PR #52)
+
+**PR #52 EM PRODUÇÃO 15/12/2026 16:44 BRT** (merge `1aa90c0` pelo Matheus; deploy dos dois
+projetos `success`, CI `success`, health `ok`). Prova no ar = o boletim de 16/12 (08:00 BRT)
+trazer a linha "Calendário do Copom: OK (até 2027)".
 
 Fecha o furo da catraca (ela só quebra em push). Check novo `copom_calendario` em
 `health.py::_check_copom_calendario`, **só no boletim** (`collect_status_completo`). O
