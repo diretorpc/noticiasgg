@@ -13,6 +13,34 @@
 
 ---
 
+## 15/12/2026 — calendário do Copom 2027 (branch `fix/copom-2027`)
+
+O alerta "Reunião do COPOM hoje" (`alert_checker._check_copom`) só dispara se a data de
+hoje (BRT) está em `alert_rules.COPOM_DATES`. A lista só tinha 2026: a partir de 01/01/2027
+o alerta morreria calado (nenhuma data casa, zero log) e a catraca quebraria o CI.
+Consertado antes do prazo: `COPOM_DATES_2026` virou `COPOM_DATES`, com as 8 datas de 2027
+(comunicado do BCB de jun/2026, conferido em 15/12 via InfoMoney/Estadão; o Canal Rural
+recusou a leitura). Todas caem em quarta-feira. 2026 fica na lista, e isso é inofensivo.
+A catraca agora exige datas do ANO CORRENTE. ⚠️ Ela só quebra se houver push: o
+`ci.yml` não tem `schedule`, e já houve 59 dias sem commit (11/09 → 09/11). Teste novo
+prova o alerta saindo em 27/01/2027 com relógio fixo; com a lista antiga ele devolvia 0.
+
+**Achado do Apolo no caminho, CONFIRMADO em produção: o aviso saía DUAS vezes por
+reunião**, à 00:00 e às 20:15 BRT, com a decisão já anunciada ("decide hoje" depois do
+anúncio). Causa: nenhum limite de horário, só cooldown de 20 h, e o cron roda a cada 15
+min. Prova (só leitura): o último envio gravado de `copom_2026-09-16`, `-11-04` e
+`-12-09` foi às 20:15 BRT. Conserto: janela `_COPOM_JANELA_HORAS = (7, 18)` em BRT
+(decisão sai ~18:30). Teste simula o dia inteiro do cron com o estado em memória: antes
+dava `00:00` e `20:15`, agora só `07:00`. O relógio falso dos testes passou a partir de um
+instante UTC, porque o anterior ficava verde com `_BRT` trocado por UTC.
+Conferir depois da 1ª reunião de 2027 (deve ser perto de 07:00 BRT = 10:00 UTC):
+`select rule_id, last_triggered_at from system_alert_state where rule_id like 'copom_%'`
+Medir: `python -m pytest backend/tests/test_alert_rules_copom.py -m unit -q`
+⏰ **Próxima troca: até 31/12/2027.** O calendário de 2027 saiu em jun/2026, então o de 2028
+deve sair em jun/2027.
+
+---
+
 ## Incidente 19–24/11/2026 — bot MUDO por ~5 dias: o WhatsApp derrubou a sessão
 
 **Sintoma:** Matheus percebeu em 24/11 que as notícias tinham parado. Ninguém foi avisado
@@ -1433,6 +1461,14 @@ python -c "from backend.collectors import news; print(news.source_health())"
       `dados`: invenção que ele pegou × fato verdadeiro que ele apagou. É isso que decide
       ligar (`report.corretor_ligado`). A pergunta (2) — o corretor pode cortar opinião da
       análise, que o prompt `_ANALISE` manda escrever? — se responde com os mesmos pares.
+      ✅ **15/12: a sombra está gravando** desde 12/12, nos dois relatórios. Contar (só
+      leitura): `select secao, count(*), max(criado_em) from corretor_sombra group by secao`.
+      ⚠️ **Na análise, comparar `antes.strip()` com `depois.strip()`:** em 15/12 havia linha
+      em que a ÚNICA diferença era espaço em branco nas pontas. Pela regra 6 da 012 ela
+      conta como "corrigiu" sem ter mudado nada. Primeira olhada, ainda sem conferir contra
+      `dados` (isso é o trabalho de 25/12): quase toda seção sai mexida, quase sempre em
+      poucas palavras. Há corte de número e de contexto ("+20% de petróleo", "PP",
+      "Estreito de Ormuz"), e na política o corretor segue ACRESCENTANDO detalhe.
       🟡 O eval mensal (`hallucination-eval.yml`) não tem Supabase: lá o corretor fica sempre
       desligado — a nota continua comparável, mas não mede o texto que sai depois de ligado.
       🟡 Se ligar: falha/timeout/rejeição do corretor só vão a log; o boletim diário não conta
